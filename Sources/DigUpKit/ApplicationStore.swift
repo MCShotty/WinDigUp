@@ -84,7 +84,7 @@ public final class ApplicationStore {
     public static func fingerprint(info: WorkerInfo, backend: String, runtimeBuild: String = "", documentPromptVersion: String = ApplicationStore.promptVersion) -> String {
         // SQLite's text binder uses NUL termination. Encode components before joining, keeping the identity lossless.
         var components = [info.model, info.revision, info.runtime, runtimeBuild, info.dtype, String(info.dim), backend, documentPromptVersion]
-        if backend == "nvidia-cuda" { components += [info.precisionProfile ?? "", info.buildIdentity ?? "", info.vectorSource] }
+        if backend == "nvidia-cuda" || backend == "openvino-gpu" { components += [info.precisionProfile ?? "", info.buildIdentity ?? "", info.vectorSource] }
         return components.map { Data($0.utf8).base64EncodedString() }.joined(separator: ".")
     }
 

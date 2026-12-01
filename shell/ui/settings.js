@@ -22,6 +22,7 @@ const notes = {
 let info = {};
 let accelerationDirty = false;
 let accelerationRevision = 0;
+let applyingAcceleration = false;
 let personalizationPending = false;
 let personalizationRevision = 0;
 let displayedBackend = null;
@@ -29,6 +30,16 @@ let deviceProbe = null;
 let deviceProbeStarted = false;
 let deviceProbeBusy = false;
 const gpuDrafts = new Map();
+const intelSetup = new OpenVINOSetup({
+  invoke,
+  read: () => accelerationDraft(),
+  changed: editAcceleration,
+  updateApply: updateAccelerationButton,
+});
+function accelerationDraft() {
+  return { backend: $("accelerator").value, gpu: $("gpu-device").value.trim(), jobs: Number($("gpu-jobs").value),
+    resourceProfile: $("resource-profile").value, python: $("npu-python").value.trim(), models: $("npu-models").value.trim() };
+}
 const priorityPending = new Set();
 let summaries = null;        // what's indexed under each folder (search-service's summaries)
 let removing = null;         // the folder whose removal is being confirmed
@@ -141,10 +152,6 @@ function renderGeneral() {
   }
   $("accelerator").querySelector('option[value="metal"]').hidden = !/Mac/.test(navigator.platform);
   showAcceleratorOptions();
-  const notice = acceleration.discoveryError || acceleration.migrationNotice || (acceleration.discoveryPending ? "Discovering hardware. App name search and launching are ready." : "");
-  $("accelerator-migration").textContent = notice;
-  $("accelerator-migration").hidden = !notice;
-  if (!deviceProbeStarted) { deviceProbeStarted = true; refreshGPUDevices(); }
   $("login-option").hidden = !info.canOpenAtLogin;
   $("login").checked = info.openAtLogin;
   $("tray-click-option").hidden = !info.canChooseTrayClick;
@@ -182,12 +189,25 @@ function renderResourceProfile(value) {
 }
 
 function showAcceleratorOptions() {
-  const npu = $("accelerator").value === "openvino-npu";
-  $("npu-options").hidden = !npu;
-  $("gpu-options").hidden = npu;
-  $("gpu-jobs-control").hidden=npu||$("accelerator").value==="metal";
-  $("resource-profile").disabled = (npu || $("accelerator").value === "metal") && !unsupportedResourceProfile($("resource-profile").value);
-  $("gpu-device").placeholder = $("accelerator").value === "nvidia-cuda" ? "Automatic, CUDA0, or a discovered GPU UUID" : "Automatic, or a discovered non-NVIDIA GPU";
+  const backend = $("accelerator").value;
+  const intel = ["openvino-npu", "openvino-gpu"].includes(backend);
+  const workloadControls = !intel && backend !== "metal";
+  const unsupported = unsupportedResourceProfile($("resource-profile").value);
+  $("npu-options").hidden = !intel;
+  $("gpu-options").hidden = intel || backend === "metal";
+  $("gpu-jobs-control").hidden = !workloadControls;
+  $("gpu-resource-options").hidden = $("resource-profile").disabled = !workloadControls && !unsupported;
+  $("resource-profile-note").hidden = !workloadControls;
+  $("resource-profile-label").textContent = workloadControls ? "Background GPU resource use" : "Saved GPU resource profile";
+  const saved = info.acceleration;
+  const notice = saved?.backend === backend
+    ? saved.discoveryError || saved.migrationNotice || (saved.discoveryPending ? "Discovering hardware. App name search and launching are ready." : "") : "";
+  $("accelerator-migration").textContent = notice;
+  $("accelerator-migration").hidden = !notice;
+  $("gpu-device").placeholder = backend === "nvidia-cuda" ? "Automatic, CUDA0, or a discovered GPU UUID" : "Automatic, or a discovered non-NVIDIA GPU";
+  intelSetup.show(backend);
+  if (workloadControls && !deviceProbeStarted) { deviceProbeStarted = true; refreshGPUDevices(); }
+  updateAccelerationButton();
   renderGPUDevices();
 }
 $("accelerator").onchange = () => {
@@ -195,10 +215,12 @@ $("accelerator").onchange = () => {
   displayedBackend = $("accelerator").value;
   $("gpu-device").value = gpuDrafts.get(displayedBackend) || "";
   editAcceleration();
+  clearSaveFeedback("acceleration-feedback");
   showAcceleratorOptions();
 };
 
 function renderGPUDevices() {
+  if ($("gpu-options").hidden) return;
   const backend = $("accelerator").value === "nvidia-cuda" ? "cuda" : $("accelerator").value === "metal" ? "metal" : "vulkan";
   const devices = (deviceProbe?.devices || []).filter(d => d.backend === backend && d.available && (backend !== "vulkan" || d.vendorID !== 0x10de)
     && ($("accelerator").value !== "amd-vulkan" || d.vendorID === 0x1002));
@@ -237,21 +259,26 @@ function editAcceleration() {
 }
 for (const id of ["gpu-device", "npu-python", "npu-models", "gpu-jobs", "resource-profile"]) $(id).oninput = editAcceleration;
 $("resource-profile").onchange = () => { renderResourceProfile($("resource-profile").value); showAcceleratorOptions(); };
+function updateAccelerationButton() {
+  $("apply-accelerator").disabled = applyingAcceleration || (intelSetup.active() && !intelSetup.canApply());
+}
 async function applyAcceleration() {
   const button = $("apply-accelerator");
   if (button.disabled) return;
   const revision = accelerationRevision;
   const hadFocus = document.activeElement === button;
   clearSaveFeedback("acceleration-feedback");
+  applyingAcceleration = true;
   button.disabled = true;
   try {
-    await invoke("set_acceleration", { acceleration: {
-      backend: $("accelerator").value, gpu: $("gpu-device").value.trim(), jobs:Number($("gpu-jobs").value),
-      resourceProfile: $("resource-profile").value,
-      python: $("npu-python").value.trim(), models: $("npu-models").value.trim(),
-    } });
+    const acceleration = accelerationDraft();
+    if (intelSetup.active() && !acceleration.models) {
+      throw new Error("Choose or prepare an exported OpenVINO model bundle under Intel setup before applying.");
+    }
+    await invoke("set_acceleration", { acceleration });
   } catch (error) {
-    button.disabled = false;
+    applyingAcceleration = false;
+    updateAccelerationButton();
     if (hadFocus && activeTab === "general" && document.activeElement === document.body) button.focus({ preventScroll: true });
     if (revision === accelerationRevision) showSaveFailure("acceleration-feedback", button, error, applyAcceleration);
   }
@@ -669,8 +696,9 @@ $("code-off-go").onclick = async () => {
 
 function renderStorage() {
   const storage = info.storage || {}, model = (info.state || {}).model || {};
-  const npu = info.acceleration?.backend === "openvino-npu";
-  const states = { ready: npu ? "Verified on Intel NPU" : "Downloaded", checking: npu ? "Verifying NPU execution…" : "Checking…",
+  const npu = ["openvino-npu", "openvino-gpu"].includes(info.acceleration?.backend);
+  $("model-format").textContent = npu ? "Google · OpenVINO model bundle" : "Google · Apache 2.0 · 865 MB";
+  const states = { ready: npu ? "Verified on the selected Intel device" : "Downloaded", checking: npu ? "Verifying Intel device execution…" : "Checking…",
     waiting: "Waiting for the network", failed: "Model unavailable" };
   $("model-status").textContent = model.state === "downloading"
     ? `Downloading · ${model.total ? Math.floor((100 * model.bytes) / model.total) : 0}%` : states[model.state] || "";
@@ -678,7 +706,7 @@ function renderStorage() {
   $("index-size").textContent = bytes(storage.indexBytes || 0) + (storage.codeBytes ? ` (code ${bytes(storage.codeBytes)})` : "");
   pathButton($("index-path"), storage.index);
   $("version").textContent = `DigUp ${info.version || ""} · EmbeddingGemma 2 by Google (Apache 2.0), `
-    + (npu ? "run by OpenVINO on NPU (Apache 2.0)." : "run by llama.cpp on GPU (MIT).");
+    + (npu ? "run by OpenVINO on the selected Intel accelerator (Apache 2.0)." : "run by llama.cpp on GPU (MIT).");
   $("licenses").hidden = !info.licenses;
 }
 

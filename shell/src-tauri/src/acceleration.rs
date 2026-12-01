@@ -59,9 +59,17 @@ impl Default for Acceleration {
 }
 
 impl Acceleration {
+    pub fn is_openvino(&self) -> bool { matches!(self.backend.as_str(), "openvino-npu" | "openvino-gpu") }
+
     /// Only stored settings use migration. Explicit CLI/backend requests cannot execute the removed mode.
     pub fn migrate(&mut self) -> bool {
-        if self.version >= SCHEMA { return false; }
+        if self.version > SCHEMA { return false; }
+        let legacy_gpu = self.backend == "openvino-igpu";
+        if legacy_gpu {
+            self.backend = "openvino-gpu".into();
+            if let Some(uuid) = self.gpu.strip_prefix("OVGPU-") { self.gpu = format!("OV-GPU-{uuid}"); }
+        }
+        if self.version == SCHEMA { return legacy_gpu; }
         self.version = SCHEMA;
         self.discovery_pending = false;
         self.discovery_error = None;
@@ -96,16 +104,16 @@ impl Acceleration {
         if self.backend == "nvidia-vulkan" {
             return Err("NVIDIA Vulkan has been removed. Select NVIDIA CUDA for RTX 20-series and newer.".into());
         }
-        if !["vulkan", "amd-vulkan", "nvidia-cuda", "openvino-npu", "metal"].contains(&self.backend.as_str()) {
-            return Err("Choose NVIDIA CUDA, AMD Vulkan or Intel NPU. CPU inference is disabled.".into());
+        if !["vulkan", "amd-vulkan", "nvidia-cuda", "openvino-npu", "openvino-gpu", "metal"].contains(&self.backend.as_str()) {
+            return Err("Choose NVIDIA CUDA, AMD Vulkan, Intel OpenVINO GPU/NPU or Metal. CPU inference is disabled.".into());
         }
         if self.backend == "nvidia-cuda" && (self.gpu.starts_with("Vulkan") || self.gpu.starts_with("VK-"))
             || matches!(self.backend.as_str(), "vulkan" | "amd-vulkan") && (self.gpu.starts_with("CUDA") || self.gpu.starts_with("GPU-")) {
             return Err("The selected GPU identifier belongs to another backend. Re-select the GPU.".into());
         }
-        if self.backend == "openvino-npu" {
+        if self.is_openvino() {
             if !Path::new(&self.python).is_absolute() || !Path::new(&self.python).is_file() {
-                return Err("Choose the absolute path to the OpenVINO environment's python.exe.".into());
+                return Err("Use the bundled OpenVINO runtime or choose a Python executable under Advanced.".into());
             }
             if !Path::new(&self.models).is_absolute() || !Path::new(&self.models).join("manifest.json").is_file() {
                 return Err("Choose an exported OpenVINO model bundle containing manifest.json.".into());
@@ -116,12 +124,12 @@ impl Acceleration {
 
     /// Both the CLI and shell receive a base index; scoping is applied once, never guessed from its name.
     pub fn index_directory(&self, base: &Path) -> PathBuf {
-        if matches!(self.backend.as_str(), "nvidia-cuda" | "openvino-npu") { base.join(&self.backend) }
+        if matches!(self.backend.as_str(), "nvidia-cuda" | "openvino-npu" | "openvino-gpu") { base.join(&self.backend) }
         else { base.to_owned() }
     }
 
     pub fn background_jobs(&self) -> u8 {
-        if !self.resource_profile.is_supported() || self.resource_profile == ResourceProfile::Quiet || matches!(self.backend.as_str(), "openvino-npu" | "metal") { return 1; }
+        if !self.resource_profile.is_supported() || self.resource_profile == ResourceProfile::Quiet || matches!(self.backend.as_str(), "openvino-npu" | "openvino-gpu" | "metal") { return 1; }
         if self.jobs == 0 { 3 } else { self.jobs.min(3) }
     }
 
@@ -179,6 +187,16 @@ mod tests {
         }
         assert!(Acceleration { backend:"nvidia-cuda".into(),gpu:"Vulkan0".into(),..Default::default() }.validate().is_err());
     }
+    #[test]
+    fn legacy_intel_gpu_keeps_the_same_adapter_at_the_current_schema() {
+        let uuid = "0123456789abcdef0123456789abcdef";
+        let mut config = Acceleration { backend: "openvino-igpu".into(), gpu: format!("OVGPU-{uuid}"), ..Default::default() };
+        assert!(config.migrate());
+        assert_eq!(config.backend, "openvino-gpu");
+        assert_eq!(config.gpu, format!("OV-GPU-{uuid}"));
+        assert!(!config.migrate());
+    }
+
     #[test]
     fn legacy_migration_is_idempotent_and_does_not_alias_numbered_devices() {
         let mut nv: Acceleration = serde_json::from_value(json!({"backend":"nvidia-vulkan","gpu":"Vulkan1"})).unwrap();

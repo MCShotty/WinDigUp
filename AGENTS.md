@@ -21,7 +21,7 @@ actual diff to establish what is implemented; plans describe intended work, not 
 ## Runtime constraints
 
 - Neural inference stays on the selected accelerator: NVIDIA CUDA, AMD/non-NVIDIA Vulkan,
-  Intel OpenVINO NPU, or the existing macOS Metal path. Never add CPU inference fallback or
+  OpenVINO on Intel NPU or integrated graphics, or macOS Metal. Never add CPU inference fallback or
   silently change adapters. Ordinary host tokenization, I/O, matching, and similarity scoring
   remain within the established CPU boundary.
 - Preserve full model/runtime/profile fingerprints and backend index isolation. A settings or

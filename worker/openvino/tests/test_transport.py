@@ -7,11 +7,11 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from npu_runtime import NPURuntime
+from openvino_runtime import OpenVINORuntime
 
 
 def test_media_placeholders_copy_projected_rows_to_npu_text_input():
-    runtime = NPURuntime.__new__(NPURuntime)
+    runtime = OpenVINORuntime.__new__(OpenVINORuntime)
     runtime.role = "index"
     runtime.processor = SimpleNamespace(tokenizer=SimpleNamespace(pad_token_id=0))
     ids = np.array([[2, 90, 90, 1, 0]])
@@ -38,7 +38,7 @@ def test_image_uses_valid_npu_rows_for_non_square_padded_image(tmp_path):
     from PIL import Image
     path = tmp_path / "non-ascii-عربي.png"
     Image.new("RGB", (12, 8)).save(path)
-    runtime = NPURuntime.__new__(NPURuntime)
+    runtime = OpenVINORuntime.__new__(OpenVINORuntime)
     runtime.text_only = False
     runtime.length = 2048
     calls = []
