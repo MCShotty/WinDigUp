@@ -13,7 +13,7 @@ class Core:
     def get_property(self, device, key):
         values = {"FULL_DEVICE_NAME": "Intel Arc 140V" if device == "GPU.0" else "Intel device",
                   "DEVICE_TYPE": "INTEGRATED" if device == "GPU.0" else "DISCRETE",
-                  "DEVICE_UUID": bytes([int(device[-1]) + 1]) if device.startswith("GPU.") else b"npu",
+                  "DEVICE_UUID": bytes([int(device[-1]) + 1]) * 16 if device.startswith("GPU.") else b"npu",
                   "DRIVER_VERSION": "fixture-driver"}
         return values.get(key)
 
@@ -67,7 +67,8 @@ def test_compile_retains_fp32_and_rejects_host_operations_before_submission():
     class Compiler(Core):
         mapped = "CPU"
         compiled = False
-        def query_model(self, model, device):
+        def query_model(self, model, device, config):
+            assert config["INFERENCE_PRECISION_HINT"] == "f32"
             assert device == "GPU.0"
             return {"projection": self.mapped}
         def compile_model(self, model, device, config):
@@ -93,7 +94,7 @@ def test_compile_retains_fp32_and_rejects_host_operations_before_submission():
 def test_stable_identity_follows_a_device_when_ordinal_changes():
     class Reordered(Core):
         def get_property(self, device, key):
-            if key == "DEVICE_UUID": return b"fixed"
+            if key == "DEVICE_UUID": return bytes(range(16))
             if key == "DEVICE_TYPE": return "INTEGRATED"
             return super().get_property("GPU.0", key)
     first = Reordered(["GPU.0"])
@@ -126,3 +127,24 @@ def test_raw_primary_alias_does_not_bypass_multi_adapter_reselection():
         select_device(core, "openvino-gpu", "GPU")
     identity = device_inventory(core, "openvino-gpu")[1]["stableID"]
     assert select_device(core, "openvino-gpu", identity)["id"] == "GPU.1"
+
+
+def test_single_plugin_alias_uses_concrete_device_and_preserves_the_saved_pin():
+    class Plugin(Core):
+        def get_property(self, device, key):
+            if key == "AVAILABLE_DEVICES": return ["0", "0.0"]
+            return super().get_property(device, key)
+    selected = select_device(Plugin(["CPU", "GPU"]), "openvino-gpu", "OVGPU-" + "01" * 16)
+    assert selected["id"] == "GPU.0"
+    assert selected["stableID"] == "OV-GPU-" + "01" * 16
+
+
+@pytest.mark.parametrize("identity", [None, bytes(16), b"short"])
+def test_devices_without_a_driver_uuid_cannot_be_selected(identity):
+    class NoUUID(Core):
+        def get_property(self, device, key):
+            if key == "DEVICE_UUID": return identity
+            return super().get_property(device, key)
+    device, = device_inventory(NoUUID(["GPU.0"]), "openvino-gpu")
+    assert not device["available"] and not device["stableID"]
+    assert "UUID" in device["message"]

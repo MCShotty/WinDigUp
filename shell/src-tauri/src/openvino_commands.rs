@@ -25,6 +25,12 @@ pub fn download_openvino(shell: State<'_,Arc<Shell>>, acceleration: Acceleration
 }
 
 #[tauri::command]
+pub fn open_openvino_setup_guide(app: AppHandle) -> Result<(), String> {
+    app.opener().open_url("https://github.com/MCShotty/WinDigUp/blob/main/docs/acceleration.md#intel-npu-and-integrated-gpu-openvino", None::<&str>)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 pub fn open_openvino_model_page(app:AppHandle) -> Result<(),String> {
     app.opener().open_url("https://huggingface.co/google/embeddinggemma-2",None::<&str>).map_err(|error|error.to_string())
 }
@@ -36,8 +42,14 @@ pub fn cancel_openvino_preparation(shell: State<'_,Arc<Shell>>) -> Value { shell
 pub async fn pick_openvino_path(app:AppHandle, kind:String) -> Result<Option<String>,String> {
     let (send,receive)=tokio::sync::oneshot::channel();
     match kind.as_str() {
-        "python"=>app.dialog().file().set_title("Choose an OpenVINO Python executable").add_filter("Python executable",&["exe"])
-            .pick_file(move |file|{let _=send.send(file.and_then(|file|file.into_path().ok()).map(|path|path.display().to_string()));}),
+        "python" => {
+            let picker = app.dialog().file().set_title("Choose an OpenVINO Python executable");
+            #[cfg(windows)]
+            let picker = picker.add_filter("Python executable", &["exe"]);
+            picker.pick_file(move |file| {
+                let _ = send.send(file.and_then(|file| file.into_path().ok()).map(|path| path.display().to_string()));
+            });
+        }
         "models"|"source"=>app.dialog().file().set_title(if kind=="source"{"Choose a complete local Transformers checkpoint"}else{"Choose an exported OpenVINO bundle"})
             .pick_folder(move |file|{let _=send.send(file.and_then(|file|file.into_path().ok()).map(|path|path.display().to_string()));}),
         _=>return Err("Unknown Intel setup picker.".into()),

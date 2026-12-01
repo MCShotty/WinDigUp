@@ -938,6 +938,7 @@ final class SearchService: @unchecked Sendable {
         do {
             let started = Self.now
             let backend = try Acceleration.selected()
+            try Acceleration.requireInferenceReady()
             var config =
                 try WorkerConfig.fromEnvironment()
                 ?? WorkerConfig.helper(URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL)

@@ -7,13 +7,22 @@ public enum Acceleration: String, Sendable, CaseIterable {
     public var isOpenVINO: Bool { self == .openvinoNPU || self == .openvinoGPU }
     public var openVINODeviceKind: String { self == .openvinoGPU ? "GPU" : "NPU" }
 
-    public func acceptsOpenVINOReceipt(_ info: WorkerInfo) -> Bool {
+    public func acceptsOpenVINOReceipt(_ info: WorkerInfo, environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
         guard isOpenVINO, info.executionPolicy == "accelerator-only", info.dim == 768,
               let device = info.device else { return false }
         let prefix = openVINODeviceKind + "."
         let suffix = device.hasPrefix(prefix) ? String(device.dropFirst(prefix.count)) : ""
         guard device == openVINODeviceKind || (!suffix.isEmpty && suffix.utf8.allSatisfy({ (48...57).contains($0) })) else { return false }
-        return info.backend == rawValue || (self == .openvinoNPU && info.backend == nil)
+        if self == .openvinoNPU { return info.backend == rawValue || info.backend == nil }
+        guard info.backend == rawValue, info.runtime.hasPrefix("openvino-gpu-v1-"),
+              info.dtype == "fp32-ir-gpu-f32-verified", info.precisionProfile == "openvino-gpu-f32-v1",
+              info.buildIdentity?.isEmpty == false, let id = info.deviceId, id.hasPrefix("OV-GPU-") else { return false }
+        let uuid = id.dropFirst("OV-GPU-".count)
+        guard uuid.count == 32, uuid.contains(where: { $0 != "0" }),
+              uuid.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return false }
+        guard let pin = environment["DIGUP_GPU"], !pin.isEmpty else { return true }
+        if pin.hasPrefix("OVGPU-") { return id == "OV-GPU-" + pin.dropFirst("OVGPU-".count) }
+        return pin == id || pin == device || ([pin, device].allSatisfy { $0 == "GPU" || $0 == "GPU.0" })
     }
 
     public static let cudaPrecision = "cuda-fp32-v1"
@@ -100,6 +109,7 @@ public enum Acceleration: String, Sendable, CaseIterable {
         if chosen == "nvidia-vulkan" {
             throw WorkerError.failed("NVIDIA Vulkan has been removed. Use DIGUP_ACCELERATOR=nvidia-cuda with an RTX 20-series or newer GPU.")
         }
+        if chosen == "openvino-igpu" { return .openvinoGPU }
         guard let result = Self(rawValue: chosen) else {
             throw WorkerError.failed("Unknown accelerator '\(chosen)'. CPU fallback is disabled.")
         }

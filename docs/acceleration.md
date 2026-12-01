@@ -82,7 +82,7 @@ OpenVINO uses separately exported IR and processor files.
 
 The Core Ultra 7 258V contains an Intel NPU and integrated graphics. Eligibility depends on what the installed drivers
 and OpenVINO plugins expose. GPU mode requires an Intel device reported as integrated; discrete or software adapters
-are excluded. Stable identities pin the chosen adapter. Missing, ambiguous or unsupported devices stop with a readable
+are excluded. GPU selection uses the driver UUID (`OV-GPU-<uuid>`) and the vector fingerprint includes that identity. Settings also recognizes saved `openvino-igpu` selections and their `OVGPU-` pins. Missing, ambiguous or unsupported devices stop with a readable
 error. CPU, AUTO, HETERO and switching between GPU and NPU after a failure are unavailable.
 
 **Preparation is a separate, explicit offline export action.** It uses PyTorch on CPU to write full-precision IR and
@@ -125,7 +125,7 @@ See [Intel setup validation](intel-openvino.md) for hosted evidence and the phys
 
 Automated tests verify that direct/scheduled CPU arithmetic leaves output buffers untouched, invalid/mixed devices
 are rejected, and tiny real EmbeddingGemma 2 text/vision/audio exports reproduce Transformers. The tiny conversion
-test evaluates IR on CPU solely to check the exporter mathematics; the application's `NPURuntime` never permits it.
+test evaluates IR on CPU solely to check the exporter mathematics; the application's `OpenVINORuntime` never permits it.
 Windows CI builds the actual installer, checks the packaged CUDA/non-NVIDIA Vulkan backends and launches installed Settings with only
 app-local Swift/VC runtime DLLs. It does not run user-model inference on a CPU-only hosted runner.
 

@@ -16,6 +16,8 @@ let browser;
    if(command==='accelerator_devices')return {schemaVersion:1,probeOnly:true,devices:[
      {id:'CUDA0',stableID:'GPU-fixture',name:'NVIDIA RTX 2060',backend:'cuda',vendorID:4318,hardware:true,available:true},
      {id:'Vulkan0',stableID:'VK-fixture',name:'AMD RX 7900 XTX',backend:'vulkan',vendorID:4098,hardware:true,available:true}],backends:[]};
+   if(command==='openvino_status')return {schemaVersion:1,runtimeReady:true,bundleReady:!!args.acceleration.models,
+     devices:[{id:'NPU',stableID:'OV-NPU-fixture',name:'Intel AI Boost',backend:'openvino-npu',available:true}]};
    if(command==='set_acceleration' && args.acceleration.backend==='openvino-npu')throw 'Model bundle validation failed';
    if(command==='ask')return {}; return null;}},event:{listen:async()=>()=>{}}};
  });
@@ -39,8 +41,9 @@ let browser;
  await page.selectOption('#accelerator','nvidia-cuda');
  assert.equal(await page.locator('#gpu-device').inputValue(),'GPU-fixture');
  await page.click('#apply-accelerator');
- // The mock records the restart request; release the control for the following independent case.
- await page.evaluate(()=>document.querySelector('#apply-accelerator').disabled=false);
+ const firstSave=await page.evaluate(()=>window.calls.find(x=>x.command==='set_acceleration'));
+ await page.reload();
+ await page.waitForFunction(()=>document.querySelector('#accelerator').value==='amd-vulkan');
  await page.selectOption('#accelerator','openvino-npu');
  assert.equal(await page.locator('#npu-options').isVisible(),true);
  await page.locator("#openvino-advanced summary").click();
@@ -50,6 +53,7 @@ let browser;
  await page.waitForFunction(()=>window.calls.filter(x=>x.command==='settings_info').length>=2);
  assert.equal(await page.locator('#accelerator').inputValue(),'openvino-npu');
  assert.equal(await page.locator('#npu-python').inputValue(),'C:\\DigUpNPU\\.venv\\Scripts\\python.exe');
+ await page.click('#openvino-check');
  await page.click('#apply-accelerator');
  await page.waitForFunction(()=>!document.querySelector('#problem').hidden);
  assert.equal(await page.locator('#problem').textContent(),'Model bundle validation failed');
@@ -57,7 +61,7 @@ let browser;
  await page.selectOption('#accelerator','amd-vulkan');
  await page.fill('#gpu-device','Vulkan0');
  await page.click('#apply-accelerator');
- const calls=await page.evaluate(()=>window.calls.filter(x=>x.command==='set_acceleration'));
+ const calls=[firstSave,...await page.evaluate(()=>window.calls.filter(x=>x.command==='set_acceleration'))];
  assert.equal(calls.length,3);assert.equal(calls[0].args.acceleration.backend,'nvidia-cuda');assert.equal(calls[0].args.acceleration.gpu,'GPU-fixture');assert.equal(calls[2].args.acceleration.backend,'amd-vulkan');assert.equal(calls[2].args.acceleration.gpu,'Vulkan0');
  await page.locator('#accelerator').scrollIntoViewIfNeeded();
  if (process.env.DIGUP_UI_SCREENSHOT) await page.screenshot({path:process.env.DIGUP_UI_SCREENSHOT,fullPage:true});

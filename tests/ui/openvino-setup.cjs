@@ -21,7 +21,7 @@ const path = require("node:path");
           python: "C:\\DigUp\\helper\\openvino\\python\\python.exe", models: args.acceleration.models,
           modelMessage: args.acceleration.models ? "Exported model verified." : "Choose or prepare an exported model bundle.",
           bundleReady: !!args.acceleration.models, preparation: window.preparation, backends: [],
-          devices: [{ id: gpu ? "GPU.0" : "NPU", stableID: gpu ? "OV-GPU-fixture" : "OV-NPU-fixture",
+          devices: window.missingDevice ? [] : [{ id: gpu ? "GPU.0" : "NPU", stableID: gpu ? "OV-GPU-fixture" : "OV-NPU-fixture",
             name: gpu ? "Intel Arc 140V" : "Intel AI Boost", backend: args.acceleration.backend, available: true }] };
       };
       window.__TAURI__ = { core: { invoke: async (command, args) => {
@@ -57,8 +57,10 @@ const path = require("node:path");
     assert.equal(await page.locator("#gpu-options").isVisible(), false);
     assert.equal(await page.locator("#gpu-jobs-control").isVisible(), false);
     assert.match(await page.locator("#openvino-device-status").textContent(), /Intel Arc 140V/);
-    await page.click("#apply-accelerator");
-    assert.match(await page.locator("#problem").textContent(), /Choose or prepare/);
+    assert.equal(await page.locator("#gpu-resource-options").isVisible(), false);
+    assert.equal(await page.locator("#apply-accelerator").isDisabled(), true);
+    assert.equal(await page.locator("#npu-python").inputValue(), "");
+    assert.match(await page.locator("#openvino-model-status").textContent(), /Choose or prepare/);
     assert.equal(await page.evaluate(() => window.calls.some(call => call.command === "set_acceleration")), false);
     await page.selectOption("#openvino-device", "OV-GPU-fixture");
     await page.locator("#openvino-access summary").click();
@@ -75,6 +77,14 @@ const path = require("node:path");
     assert.equal(await page.locator("#npu-models").inputValue(), "C:\\Index\\prepared");
     await page.selectOption("#accelerator", "openvino-npu");
     await page.waitForFunction(() => document.querySelector("#openvino-device-status").textContent.includes("Intel AI Boost"));
+    await page.evaluate(() => window.missingDevice = true);
+    await page.click("#openvino-check");
+    await page.waitForFunction(() => document.querySelector("#openvino-device-status").textContent.includes("saved Intel device is unavailable"));
+    assert.equal(await page.locator("#apply-accelerator").isDisabled(), true);
+    assert.equal(await page.locator("#openvino-device").inputValue(), "OV-NPU-fixture");
+    await page.evaluate(() => window.missingDevice = false);
+    await page.click("#openvino-check");
+    await page.waitForFunction(() => !document.querySelector("#apply-accelerator").disabled);
     await page.selectOption("#openvino-device", "OV-NPU-fixture");
     await page.click("#apply-accelerator");
     assert.match(await page.locator("#problem").textContent(), /Intel driver cannot compile/);

@@ -94,7 +94,7 @@ def check_parity(actual, reference, name: str, device="NPU") -> None:
         raise RuntimeError(f"{device} parity failed for {name}; this model/driver cannot run accurately without CPU fallback")
 
 
-class NPURuntime:
+class OpenVINORuntime:
     def __init__(self, folder: str | Path, text_only: bool = False, *, core=None,
                  backend="openvino-npu", device="", cache=None):
         if core is None:

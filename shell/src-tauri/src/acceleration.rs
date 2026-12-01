@@ -63,7 +63,13 @@ impl Acceleration {
 
     /// Only stored settings use migration. Explicit CLI/backend requests cannot execute the removed mode.
     pub fn migrate(&mut self) -> bool {
-        if self.version >= SCHEMA { return false; }
+        if self.version > SCHEMA { return false; }
+        let legacy_gpu = self.backend == "openvino-igpu";
+        if legacy_gpu {
+            self.backend = "openvino-gpu".into();
+            if let Some(uuid) = self.gpu.strip_prefix("OVGPU-") { self.gpu = format!("OV-GPU-{uuid}"); }
+        }
+        if self.version == SCHEMA { return legacy_gpu; }
         self.version = SCHEMA;
         self.discovery_pending = false;
         self.discovery_error = None;
@@ -107,7 +113,7 @@ impl Acceleration {
         }
         if self.is_openvino() {
             if !Path::new(&self.python).is_absolute() || !Path::new(&self.python).is_file() {
-                return Err("Choose the absolute path to the OpenVINO environment's python.exe.".into());
+                return Err("Use the bundled OpenVINO runtime or choose a Python executable under Advanced.".into());
             }
             if !Path::new(&self.models).is_absolute() || !Path::new(&self.models).join("manifest.json").is_file() {
                 return Err("Choose an exported OpenVINO model bundle containing manifest.json.".into());
@@ -181,6 +187,16 @@ mod tests {
         }
         assert!(Acceleration { backend:"nvidia-cuda".into(),gpu:"Vulkan0".into(),..Default::default() }.validate().is_err());
     }
+    #[test]
+    fn legacy_intel_gpu_keeps_the_same_adapter_at_the_current_schema() {
+        let uuid = "0123456789abcdef0123456789abcdef";
+        let mut config = Acceleration { backend: "openvino-igpu".into(), gpu: format!("OVGPU-{uuid}"), ..Default::default() };
+        assert!(config.migrate());
+        assert_eq!(config.backend, "openvino-gpu");
+        assert_eq!(config.gpu, format!("OV-GPU-{uuid}"));
+        assert!(!config.migrate());
+    }
+
     #[test]
     fn legacy_migration_is_idempotent_and_does_not_alias_numbered_devices() {
         let mut nv: Acceleration = serde_json::from_value(json!({"backend":"nvidia-vulkan","gpu":"Vulkan1"})).unwrap();

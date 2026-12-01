@@ -112,6 +112,7 @@
         <option value="openvino-gpu">Intel integrated GPU · OpenVINO</option>
         <option value="metal">Apple Metal</option>
       </select>
+      <p id="accelerator-migration" class="note" role="status" hidden></p>
       <div id="gpu-options">
         <label for="gpu-device">GPU device (optional)</label>
         <input class="field" id="gpu-device" list="gpu-devices" placeholder="Automatic, or choose a discovered GPU" spellcheck="false">
@@ -119,26 +120,30 @@
         <button id="refresh-gpus" type="button">Refresh devices</button>
         <p id="gpu-discovery" class="note" role="status"></p>
       </div>
-      <label for="resource-profile">Background GPU resource use</label>
-      <select id="resource-profile" class="field" aria-describedby="resource-profile-note"><option value="quiet">Quiet</option><option value="balanced">Balanced</option><option value="faster">Faster</option></select>
-      <p id="resource-profile-message" class="note problem" role="status" hidden></p>
-      <p id="resource-profile-note" class="note">Quiet runs one background GPU job. Balanced and Faster allow the same number of jobs, subject to available GPU memory. Search always has priority.</p>
+      <div id="gpu-resource-options">
+        <label id="resource-profile-label" for="resource-profile">Background GPU resource use</label>
+        <select id="resource-profile" class="field" aria-describedby="resource-profile-note resource-profile-message"><option value="quiet">Quiet</option><option value="balanced">Balanced</option><option value="faster">Faster</option></select>
+        <p id="resource-profile-message" class="note problem" role="status" hidden></p>
+        <p id="resource-profile-note" class="note">Quiet runs one background GPU job. Balanced and Faster allow the same number of jobs, subject to available GPU memory. Search always has priority.</p>
+      </div>
       <div id="gpu-jobs-control" class="gpu-jobs-control">
         <label for="gpu-jobs">Concurrent GPU jobs</label>
         <select id="gpu-jobs" class="field"><option value="0">Automatic, up to 3</option><option value="1">1</option><option value="2">2</option><option value="3">3</option></select>
         <p class="note">Text requests are batched automatically. Available GPU memory can reduce the effective limit. Activity shows worker states and any capacity restriction.</p>
       </div>
-      <p id="accelerator-migration" class="note" role="status" hidden></p>
       <div id="npu-options" hidden>
         <h4>Intel setup</h4>
+        <button id="openvino-guide" type="button">Open setup guide</button>
         <p id="openvino-runtime" class="note" role="status">Checking the bundled OpenVINO runtime…</p>
         <label for="openvino-device">Intel device</label>
         <select id="openvino-device" class="field"><option value="">Automatic · one eligible device</option></select>
         <button id="openvino-check" type="button">Check Intel setup</button>
         <p id="openvino-device-status" class="note" role="status"></p>
         <label for="npu-models">Exported OpenVINO model bundle</label>
-        <input class="field" id="npu-models" placeholder="Choose a bundle, or prepare one below" spellcheck="false">
-        <button id="openvino-choose-models" type="button">Choose bundle…</button>
+        <div class="path-input">
+          <input class="field" id="npu-models" aria-describedby="openvino-model-status" spellcheck="false">
+          <button id="openvino-choose-models" type="button">Choose bundle…</button>
+        </div>
         <p id="openvino-model-status" class="note" role="status"></p>
         <p class="note">Download and prepare uses several GB for the full model and exported profiles. It contacts only the model host, under the model's license. Offline preparation runs reference calculations on CPU once; application inference stays on the selected Intel device.</p>
         <details id="openvino-access"><summary>Download access, if required by the model host</summary>
@@ -164,9 +169,12 @@
         <button id="openvino-use-prepared" type="button" hidden>Use prepared bundle</button>
         <details id="openvino-advanced">
           <summary>Advanced: use a different Python environment</summary>
-          <label for="npu-python">OpenVINO Python executable</label>
-          <input class="field" id="npu-python" placeholder="Use the bundled runtime" spellcheck="false">
-          <button id="openvino-choose-python" type="button">Choose Python…</button>
+          <label for="npu-python">Python executable override (optional)</label>
+          <div class="path-input">
+            <input class="field" id="npu-python" aria-describedby="openvino-python-note" spellcheck="false">
+            <button id="openvino-choose-python" type="button">Choose Python…</button>
+          </div>
+          <p id="openvino-python-note" class="note">Leave this empty to use the runtime bundled with DigUp for Windows.</p>
         </details>
       </div>
       <details class="accelerator-details">

@@ -44,10 +44,15 @@ impl Setup {
     pub fn inspect(&self, config: Acceleration) -> Result<Value, String> {
         if !config.is_openvino() { return Err("Choose Intel OpenVINO before checking Intel setup.".into()); }
         let _probe = self.probe.try_lock().map_err(|_| "An Intel setup check is already running. Wait for it to finish, then choose Check Intel setup.")?;
+        let use_bundled = config.python.is_empty() || Path::new(&config.python) == self.worker.join("python/python.exe");
         let config = self.resolve(config);
         let mut value = if !Path::new(&config.python).is_absolute() || !Path::new(&config.python).is_file() {
             json!({"schemaVersion":1,"probeOnly":true,"devices":[],"runtimeReady":false,"bundleReady":false,
-                "backends":[{"backend":config.backend,"state":"unavailable","message":"The bundled OpenVINO runtime is missing. Install the Windows build with Intel support, or choose an environment under Advanced."}],
+                "backends":[{"backend":config.backend,"state":"unavailable","message":if use_bundled {
+                    "The bundled OpenVINO runtime is missing. Install the Windows build with Intel support, or choose an environment under Advanced."
+                } else {
+                    "The selected Python executable could not be found. Choose it again under Advanced or clear the override to use the bundled runtime."
+                }}],
                 "modelMessage":"Choose or prepare an exported OpenVINO model bundle."})
         } else {
             let launch = helper::Launch { program: PathBuf::from(&config.python),
@@ -64,6 +69,7 @@ impl Setup {
     }
 
     pub fn ready_config(&self, config: Acceleration) -> Result<Acceleration, String> {
+        let use_bundled = config.python.is_empty();
         let mut config = self.resolve(config);
         if !config.is_openvino() { config.validate()?; return Ok(config); }
         let result = self.inspect(config.clone())?;
@@ -76,7 +82,13 @@ impl Setup {
             if devices.len()!=1 { return Err("OpenVINO needs one available selected device. Check the Intel driver or choose a listed device.".into()); }
             devices[0]
         } else {
-            devices.into_iter().find(|device| device["stableID"] == config.gpu || device["id"] == config.gpu)
+            devices.iter().copied().find(|device| {
+                let kind = if config.backend == "openvino-gpu" { "GPU" } else { "NPU" };
+                let primary = format!("{kind}.0");
+                let primary_alias = (config.gpu == kind || config.gpu == primary)
+                    && (device["id"] == kind || device["id"] == primary);
+                device["stableID"] == config.gpu || (devices.len() == 1 && (device["id"] == config.gpu || primary_alias))
+            })
                 .ok_or("The selected Intel device is unavailable. Refresh devices and re-select it; no fallback was attempted.")?
         };
         if result["bundleReady"] != true {
@@ -84,6 +96,7 @@ impl Setup {
         }
         config.gpu=selected["stableID"].as_str().ok_or("Intel device identity is unavailable.")?.into();
         config.validate()?;
+        if use_bundled { config.python.clear(); }
         Ok(config)
     }
 

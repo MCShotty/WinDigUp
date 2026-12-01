@@ -73,6 +73,7 @@ struct AccelerationTests {
         #expect(Acceleration.nvidiaCUDA.indexDirectory(base: base) == base.appendingPathComponent("nvidia-cuda"))
         #expect(Acceleration.vulkan.indexDirectory(base: base) == base)
         #expect(Acceleration.openvinoNPU.indexDirectory(base: base) == base.appendingPathComponent("openvino-npu"))
+        #expect(Acceleration.openvinoGPU.indexDirectory(base: base) == base.appendingPathComponent("openvino-gpu"))
         func info(_ revision: String = "abcdefg111111", _ build: String = "build-a", _ precision: String = "cuda-fp32-v1") -> WorkerInfo {
             WorkerInfo(model: "model", revision: revision, runtime: "llama.cpp-vectors2", dtype: "q8_0", dim: 768,
                        textOnly: true, loadSeconds: nil, backend: "nvidia-cuda", precisionProfile: precision, buildIdentity: build)
@@ -87,6 +88,32 @@ struct AccelerationTests {
         let encoded = try JSONSerialization.data(withJSONObject: reference.fields)
         let decoder = JSONDecoder(); decoder.keyDecodingStrategy = .convertFromSnakeCase
         #expect(try decoder.decode(WorkerInfo.self,from:encoded).buildIdentity == reference.buildIdentity)
+    }
+
+    @Test func openvinoGPUProofRequiresTheSelectedDeviceAndFP32Profile() throws {
+        let uuid = "0123456789abcdef0123456789abcdef"
+        let id = "OV-GPU-" + uuid
+        let gpu = try Acceleration.selected(environment: ["DIGUP_ACCELERATOR": "openvino-igpu"])
+        #expect(gpu == .openvinoGPU)
+        func receipt(_ deviceId: String, precision: String = "openvino-gpu-f32-v1") -> WorkerInfo {
+            WorkerInfo(model: "model", revision: "fixture", runtime: "openvino-gpu-v1-fixture",
+                dtype: "fp32-ir-gpu-f32-verified", dim: 768, textOnly: true, loadSeconds: nil,
+                device: "GPU.1", executionPolicy: "accelerator-only", backend: "openvino-gpu",
+                deviceId: deviceId, precisionProfile: precision, buildIdentity: "fixture-build")
+        }
+        let reference = receipt(id)
+        #expect(gpu.acceptsOpenVINOReceipt(reference, environment: ["DIGUP_GPU": id]))
+        #expect(gpu.acceptsOpenVINOReceipt(reference, environment: ["DIGUP_GPU": "OVGPU-" + uuid]))
+        #expect(!gpu.acceptsOpenVINOReceipt(reference, environment: ["DIGUP_GPU": "GPU.0"]))
+        #expect(!gpu.acceptsOpenVINOReceipt(receipt("OV-GPU-" + String(repeating: "0", count: 32)), environment: [:]))
+        #expect(!gpu.acceptsOpenVINOReceipt(receipt("GPU.1"), environment: [:]))
+        #expect(!gpu.acceptsOpenVINOReceipt(receipt(id, precision: "fp16"), environment: [:]))
+        #expect(!Acceleration.openvinoNPU.acceptsOpenVINOReceipt(reference, environment: [:]))
+        let other = receipt("OV-GPU-" + String(repeating: "a", count: 32))
+        #expect(!gpu.acceptsOpenVINOReceipt(other, environment: ["DIGUP_GPU": id]))
+        #expect(other.vectorSource != reference.vectorSource)
+        #expect(ApplicationStore.fingerprint(info: other, backend: gpu.rawValue)
+            != ApplicationStore.fingerprint(info: reference, backend: gpu.rawValue))
     }
 
     @Test func cudaFailuresDescribeMemoryAndUnsupportedOperationsWithoutFallback() {
@@ -106,7 +133,7 @@ struct AccelerationTests {
         }
         #expect(GPUAdmission.maximumBackgroundJobs(environment: ["DIGUP_ACCELERATOR":"amd-vulkan", "DIGUP_GPU_JOBS":"2"]) == 2)
         #expect(GPUAdmission.maximumBackgroundJobs(environment: ["DIGUP_RESOURCE_PROFILE":"quiet", "DIGUP_GPU_JOBS":"3"]) == 1)
-        for backend in ["openvino-npu", "metal"] {
+        for backend in ["openvino-npu", "openvino-igpu", "metal"] {
             #expect(GPUAdmission.maximumBackgroundJobs(environment: ["DIGUP_ACCELERATOR":backend, "DIGUP_RESOURCE_PROFILE":"faster", "DIGUP_GPU_JOBS":"3"]) == 1)
         }
         #expect(throws: WorkerError.self) {
@@ -121,9 +148,9 @@ struct AccelerationTests {
         #expect(backend.indexDirectory(base: base) == base.appendingPathComponent("openvino-gpu"))
         func info(_ revision: String, _ build: String = "build-a", device: String = "GPU.0",
                   backend: String = "openvino-gpu") -> WorkerInfo {
-            WorkerInfo(model:"model", revision:revision, runtime:"openvino-gpu-v1-bundle", dtype:"fp32-ir",
+            WorkerInfo(model:"model", revision:revision, runtime:"openvino-gpu-v1-bundle", dtype:"fp32-ir-gpu-f32-verified",
                        dim:768, textOnly:true, loadSeconds:nil, device:device, executionPolicy:"accelerator-only",
-                       backend:backend, precisionProfile:"openvino-gpu-f32-v1", buildIdentity:build)
+                       backend:backend, deviceId:"OV-GPU-0123456789abcdef0123456789abcdef", precisionProfile:"openvino-gpu-f32-v1", buildIdentity:build)
         }
         let reference = info("abcdefg1111111111111111111111111111111111")
         #expect(backend.acceptsOpenVINOReceipt(reference))

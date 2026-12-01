@@ -9,7 +9,6 @@ import time
 
 # -I intentionally excludes the script directory. Add only our bundled code, never the current directory.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from npu_runtime import NPURuntime
 
 
 def reply(value):
@@ -25,11 +24,21 @@ def main():
     parser.add_argument("--text-only", action="store_true")
     parser.add_argument("--backend", choices=("openvino-npu", "openvino-gpu"), default="openvino-npu")
     parser.add_argument("--device", default="")
+    parser.add_argument("--intel-igpu", metavar="DEVICE", help=argparse.SUPPRESS)
+    parser.add_argument("--check", choices=("openvino-npu", "openvino-igpu", "openvino-gpu"), help=argparse.SUPPRESS)
     parser.add_argument("--cache")
     args = parser.parse_args()
     started = time.monotonic()
     try:
-        runtime = NPURuntime(args.models, args.text_only, backend=args.backend, device=args.device, cache=args.cache)
+        if args.check:
+            from setup_probe import inspect
+            result = inspect("openvino-gpu" if args.check == "openvino-igpu" else args.check, args.models)
+            reply(result)
+            return 0 if result["runtimeReady"] and result["bundleReady"] else 1
+        if args.intel_igpu is not None:
+            args.backend, args.device = "openvino-gpu", args.intel_igpu
+        from openvino_runtime import OpenVINORuntime
+        runtime = OpenVINORuntime(args.models, args.text_only, backend=args.backend, device=args.device, cache=args.cache)
         info = {"model": runtime.manifest["model"], "revision": runtime.manifest["revision"],
                 "runtime": "openvino-npu-v1-" + runtime.manifest["bundle_id"], "dtype": "fp32-ir-npu-verified",
                 "dim": 768, "text_only": args.text_only, "load_seconds": time.monotonic() - started,
@@ -44,11 +53,14 @@ def main():
             versions = {name: importlib.metadata.version(name) for name in
                         ("openvino", "transformers", "tokenizers", "numpy", "Pillow", "soundfile")}
             identity = hashlib.sha256(json.dumps(versions, sort_keys=True).encode() + b"".join((Path(__file__).parent / name).read_bytes()
-                for name in ("devices.py", "npu_runtime.py", "digup_openvino.py"))).hexdigest()
+                for name in ("devices.py", "openvino_runtime.py", "digup_openvino.py"))).hexdigest()
             info.update({"runtime": "openvino-gpu-v1-" + ov.__version__ + "-" + runtime.manifest["bundle_id"],
                          "dtype": "fp32-ir-gpu-f32-verified", "precision_profile": "openvino-gpu-f32-v1",
                          "build_identity": identity})
         reply({"ready": True, "info": info})
+    except ModuleNotFoundError as error:
+        reply({"ready": False, "error": f"The selected Python environment is missing {error.name}. Choose the bundled runtime or install the OpenVINO requirements."})
+        return 1
     except Exception as error:
         reply({"ready": False, "error": str(error)[:1500]})
         return 1

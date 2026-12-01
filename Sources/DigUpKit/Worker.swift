@@ -57,14 +57,15 @@ public struct WorkerInfo: Codable, Sendable {
     /// Vectors from different models, revisions, runtimes or precisions must never share an index.
     public var vectorSource: String {
         if backend == "nvidia-cuda" || backend == "openvino-gpu" {
-            return (backend == "openvino-gpu" ? "openvino-gpu-v1:" : "cuda-v1:")
-                + [
-                    model, revision, runtime, dtype, String(dim), backend ?? "", precisionProfile ?? "",
-                    buildIdentity ?? "",
-                    "query-text512-v1;documents-multimodal2048-v1", Prompts.query(""), Prompts.codeQuery(""),
-                    Prompts.document(title: "{title}", text: "{text}"),
-                ]
-                .map { Data($0.utf8).base64EncodedString() }.joined(separator: ".")
+            var components = [
+                model, revision, runtime, dtype, String(dim), backend ?? "", precisionProfile ?? "",
+                buildIdentity ?? "",
+                "query-text512-v1;documents-multimodal2048-v1", Prompts.query(""), Prompts.codeQuery(""),
+                Prompts.document(title: "{title}", text: "{text}"),
+            ]
+            if backend == "openvino-gpu" { components.append(deviceId ?? "") }
+            let prefix = backend == "openvino-gpu" ? "openvino-gpu-v1:" : "cuda-v1:"
+            return prefix + components.map { Data($0.utf8).base64EncodedString() }.joined(separator: ".")
         }
         return "\(model)@\(revision.prefix(7)) \(runtime) \(dtype)"
     }

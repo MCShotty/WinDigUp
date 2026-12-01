@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from npu_runtime import NPURuntime, bundle_id, check_parity, compile_npu, only_npu, validate_bundle, verify_execution
+from openvino_runtime import OpenVINORuntime, bundle_id, check_parity, compile_npu, only_npu, validate_bundle, verify_execution
 
 
 @pytest.mark.parametrize("devices", [[], ["CPU"], ["NPU", "CPU"], ["AUTO:NPU"], ["HETERO:NPU,CPU"], ["GPU"], ["NPU.fake"]])
@@ -34,7 +34,7 @@ def test_no_npu_does_not_read_or_compile_model(tmp_path):
         def compile_model(self, *_):
             raise AssertionError("A CPU/GPU model must never compile as fallback")
     with pytest.raises(RuntimeError, match="Intel NPU not found"):
-        NPURuntime(tmp_path / "missing", core=Core())
+        OpenVINORuntime(tmp_path / "missing", core=Core())
 
 
 def test_bad_precision_and_masks_rejected():
