@@ -850,7 +850,7 @@ final class SearchService: @unchecked Sendable {
         let backend = try Acceleration.selected()
         return ApplicationStore.fingerprint(
             info: worker.info, backend: backend.rawValue,
-            runtimeBuild: backend == .openvinoNPU
+            runtimeBuild: backend.usesOpenVINO
                 ? "" : backend == .nvidiaCUDA ? LlamaEmbedder.buildIdentity : LlamaEmbedder.buildTag,
             documentPromptVersion: settings ? WindowsSettingsStore.promptVersion : ApplicationStore.promptVersion)
     }
@@ -938,10 +938,11 @@ final class SearchService: @unchecked Sendable {
         do {
             let started = Self.now
             let backend = try Acceleration.selected()
+            try Acceleration.requireInferenceReady()
             var config =
                 try WorkerConfig.fromEnvironment()
                 ?? WorkerConfig.helper(URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL)
-            if backend != .openvinoNPU { config.arguments += ["--index", baseDirectory.path] }
+            if !backend.usesOpenVINO { config.arguments += ["--index", baseDirectory.path] }
             config.environment["DIGUP_INFERENCE_PRIORITY"]="foreground"
             config.onInferenceActivity={ [self] activity in
                 guard let data=try? JSONEncoder().encode(activity),let fields=try? JSONSerialization.jsonObject(with:data) else{return}
@@ -963,7 +964,7 @@ final class SearchService: @unchecked Sendable {
             }
             let worker = try EmbeddingWorker(config, textOnly: true)
             guard worker.info.executionPolicy == "accelerator-only", worker.info.dim == 768,
-                backend != .openvinoNPU || worker.info.device?.hasPrefix("NPU") == true
+                !backend.usesOpenVINO || backend.verifiesOpenVINOWorker(worker.info)
             else {
                 worker.close()
                 throw CLIError("Query worker did not verify the selected accelerator-only execution")

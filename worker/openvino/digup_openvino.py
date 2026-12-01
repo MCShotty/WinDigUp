@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""DigUp JSON-lines embedding worker; Intel NPU only."""
+"""DigUp JSON-lines embedding worker for Intel OpenVINO accelerators."""
 import argparse
 import base64
+import hashlib
+from importlib.util import find_spec
 import json
 from pathlib import Path
 import sys
@@ -9,7 +11,6 @@ import time
 
 # -I intentionally excludes the script directory. Add only our bundled code, never the current directory.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from npu_runtime import NPURuntime
 
 
 def reply(value):
@@ -23,15 +24,40 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--models", required=True)
     parser.add_argument("--text-only", action="store_true")
+    parser.add_argument("--intel-igpu")
+    parser.add_argument("--check", choices=("openvino-npu", "openvino-igpu"))
     args = parser.parse_args()
     started = time.monotonic()
     try:
-        runtime = NPURuntime(args.models, args.text_only)
+        import openvino as ov
+        from openvino_runtime import OpenVINORuntime, integrated_gpus, only_npu, read_manifest
+        core = ov.Core()
+        if args.check:
+            for dependency in ("transformers", "PIL", "soundfile", "torch", "torchvision"):
+                if find_spec(dependency) is None:
+                    raise ModuleNotFoundError(name=dependency)
+            read_manifest(Path(args.models))
+            devices = integrated_gpus(core) if args.check == "openvino-igpu" else [
+                {"id": device, "name": "Intel NPU"} for device in core.available_devices if only_npu([device])
+            ]
+            reply({"schemaVersion": 1, "probeOnly": True, "devices": devices})
+            return 0
+        runtime = OpenVINORuntime(args.models, args.text_only, intel_igpu=args.intel_igpu, core=core)
         info = {"model": runtime.manifest["model"], "revision": runtime.manifest["revision"],
                 "runtime": "openvino-npu-v1-" + runtime.manifest["bundle_id"], "dtype": "fp32-ir-npu-verified",
                 "dim": 768, "text_only": args.text_only, "load_seconds": time.monotonic() - started,
                 "device": "NPU", "execution_policy": "accelerator-only"}
+        if runtime.igpu is not None:
+            precision = "openvino-igpu-fp32-v1"
+            profile = json.dumps([runtime.manifest["bundle_id"], runtime.igpu["stableID"], ov.__version__, precision])
+            identity = hashlib.sha256(profile.encode()).hexdigest()
+            info.update(backend="openvino-igpu", device=runtime.igpu["name"], device_id=runtime.igpu["stableID"],
+                        runtime="openvino-igpu-v1-" + identity, dtype="fp32-ir-igpu-verified",
+                        precision_profile=precision, build_identity=ov.__version__)
         reply({"ready": True, "info": info})
+    except ModuleNotFoundError as error:
+        reply({"ready": False, "error": f"The selected Python environment needs {error.name}. Install the OpenVINO requirements using the setup guide."})
+        return 1
     except Exception as error:
         reply({"ready": False, "error": str(error)[:1500]})
         return 1

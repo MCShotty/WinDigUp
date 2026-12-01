@@ -64,54 +64,77 @@ activate Vulkan or CPU. Older NVIDIA architectures are unsupported; native appli
 
 ## Intel NPU (OpenVINO)
 
-The Core Ultra 7 258V has an Intel NPU. Install Intel's current Windows NPU driver and use 64-bit Python 3.12.
-NPU mode requires the complete Transformers **google/embeddinggemma-2** checkpoint, including its vision/audio
-weights and processor. The application's GGUF files are for CUDA/Vulkan and cannot be loaded by OpenVINO.
+DigUp ships the OpenVINO worker and uses a Python environment and exported model bundle that you prepare locally.
+The Intel NPU option on hardware such as the Core Ultra 7 258V needs the current Intel NPU driver. The Intel
+integrated GPU option needs the current Intel graphics driver. Both use 64-bit Python 3.12 and can share the
+same exported bundle. Prepare it from the complete Transformers **google/embeddinggemma-2** checkpoint,
+including its vision and audio weights and processor. The CUDA and Vulkan paths use GGUF files.
 Obtain the checkpoint through your own Hugging Face account under its model license, with a pinned full snapshot
 commit. Preparation is offline once those files and the Python packages have been downloaded.
 
 From a checkout of this fork, in PowerShell:
 
 ```powershell
-py -3.12 -m venv C:\DigUpNPU\.venv
-$python = 'C:\DigUpNPU\.venv\Scripts\python.exe'
+py -3.12 -m venv C:\DigUpOpenVINO\.venv
+$python = 'C:\DigUpOpenVINO\.venv\Scripts\python.exe'
 & $python -m pip install torch==2.14.1 torchvision==0.29.1 --index-url https://download.pytorch.org/whl/cpu
 & $python -m pip install -r worker\openvino\requirements.txt
-& $python worker\openvino\export_model.py --source C:\DigUpNPU\source --output C:\DigUpNPU\models --revision FULL_40_CHARACTER_SNAPSHOT_COMMIT
+& $python worker\openvino\export_model.py --source C:\DigUpOpenVINO\source --output C:\DigUpOpenVINO\models --revision FULL_40_CHARACTER_SNAPSHOT_COMMIT
 ```
 
 Allow several GB for the static profiles: queries (512 tokens), indexing (2048 tokens), five image budgets and
 30-second audio. The exporter writes full-precision IR, checksums, processor files and per-stage reference fixtures.
 The source model and PyTorch forward passes are used only during this explicit preparation step.
 
-Choose **Intel NPU — OpenVINO** in Settings, enter the Python executable and exported bundle folder, and apply.
-Every required graph is queried and compiled explicitly for `NPU`, with the NPUW wrapper disabled. The worker checks `EXECUTION_DEVICES`, profiling
-and reference parity for every stage before reporting ready. `CPU`, `AUTO`, `HETERO` and mixed-device execution are
-rejected. A driver that cannot compile a stage or reproduce its reference output produces an error, never a partial
-CPU pipeline. NPU vectors have a bundle fingerprint and a separate `index/openvino-npu` store, including code search.
-Changing the model bundle requires restarting DigUp.
+In Settings → General → Model acceleration, choose **Intel NPU · OpenVINO** or **Intel integrated GPU · OpenVINO**.
+Use **Browse…** to choose the environment's Python executable and the folder containing the exported `manifest.json`.
+**Check setup** reads the manifest and looks for the Python packages and Intel device. Select the integrated GPU if
+prompted, then choose **Apply and Restart DigUp**. DigUp verifies the bundle files, compiles the model and checks
+execution after restart.
+
+The NPU worker targets `NPU` explicitly with the NPUW wrapper disabled. Both OpenVINO paths check required
+operations, `EXECUTION_DEVICES`, profiling and reference parity. An unavailable adapter, unsupported operation
+or parity error stops inference. NPU vectors use the bundle fingerprint and a separate `index/openvino-npu` store,
+including code search. Changing the model bundle requires restarting DigUp.
 
 For a development checkout, point the helper to the worker:
 
 ```powershell
 $env:DIGUP_ACCELERATOR = 'openvino-npu'
-$env:DIGUP_OPENVINO_PYTHON = 'C:\DigUpNPU\.venv\Scripts\python.exe'
-$env:DIGUP_OPENVINO_MODELS = 'C:\DigUpNPU\models'
+$env:DIGUP_OPENVINO_PYTHON = 'C:\DigUpOpenVINO\.venv\Scripts\python.exe'
+$env:DIGUP_OPENVINO_MODELS = 'C:\DigUpOpenVINO\models'
 $env:DIGUP_OPENVINO_WORKER = "$PWD\worker\openvino\digup_openvino.py"
-& .build\release\digup.exe accelerator # verifies all NPU stages
+& .build\release\digup.exe accelerator
+```
+
+### Intel integrated graphics
+
+OpenVINO uses the selected Intel iGPU's stable identifier to resolve its current `GPU.N` device number. The driver
+must expose a device UUID. The worker requests FP32 precision and verifies that every graph runs on that adapter.
+The iGPU index lives under `index/openvino-igpu`. Its vector fingerprint includes the bundle, device identifier,
+OpenVINO build and precision profile. DigUp builds compatible vectors for this index when you select the backend.
+
+To test the iGPU from a development checkout, reuse the Python and model variables above. Read the selected
+adapter's `stableID` from the first command and paste it into `DIGUP_GPU`.
+
+```powershell
+& $env:DIGUP_OPENVINO_PYTHON -I $env:DIGUP_OPENVINO_WORKER --models $env:DIGUP_OPENVINO_MODELS --check openvino-igpu
+$env:DIGUP_ACCELERATOR = 'openvino-igpu'
+$env:DIGUP_GPU = 'PASTE_STABLE_ID'
+& .build\release\digup.exe accelerator
 ```
 
 ## Validation and hardware limits
 
 Automated tests verify that direct/scheduled CPU arithmetic leaves output buffers untouched, invalid/mixed devices
 are rejected, and tiny real EmbeddingGemma 2 text/vision/audio exports reproduce Transformers. The tiny conversion
-test evaluates IR on CPU solely to check the exporter mathematics; the application's `NPURuntime` never permits it.
+test evaluates IR on CPU solely to check the exporter mathematics. DigUp's OpenVINO runtime requires an accelerator.
 Windows CI builds the actual installer, checks the packaged CUDA/non-NVIDIA Vulkan backends and launches installed Settings with only
 app-local Swift/VC runtime DLLs. It does not run user-model inference on a CPU-only hosted runner.
 
 These checks do **not** establish full-checkpoint execution, performance, memory use or accuracy on RX 5000/6000/7000/
-9000, RTX 20/30/40/50 hardware or the Ultra 7 258V NPU. A physical-device acceptance run is required before calling those
-combinations validated. NPU compilation and FP16 internal precision are particularly driver-dependent.
+9000, RTX 20/30/40/50 hardware or the Ultra 7 258V NPU and Arc 140V iGPU. Each combination requires a physical-device
+acceptance run. OpenVINO graph compilation and NPU internal precision depend on the driver.
 
 On each target machine, run `digup accelerator`, then `digup speed --model --measure-only --json`, index a folder
 containing text, an image and mono 16 kHz WAV, and search it. Confirm device/policy logs, valid vectors for every

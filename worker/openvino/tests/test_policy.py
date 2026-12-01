@@ -1,13 +1,16 @@
-import hashlib
 import json
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from npu_runtime import NPURuntime, bundle_id, check_parity, compile_npu, only_npu, validate_bundle, verify_execution
+from openvino_runtime import (
+    OpenVINORuntime, bundle_id, check_parity, compile_graph, integrated_gpus, only_npu, select_igpu,
+    validate_bundle, verify_execution,
+)
 
 
 @pytest.mark.parametrize("devices", [[], ["CPU"], ["NPU", "CPU"], ["AUTO:NPU"], ["HETERO:NPU,CPU"], ["GPU"], ["NPU.fake"]])
@@ -18,7 +21,7 @@ def test_reject_other_execution_devices(devices):
             return devices
     assert not only_npu(devices)
     with pytest.raises(RuntimeError, match="CPU fallback disabled"):
-        verify_execution(Compiled())
+        verify_execution(Compiled(), "NPU")
 
 
 @pytest.mark.parametrize("devices", [["NPU"], ["NPU.0"], ["NPU.0", "NPU.1"]])
@@ -34,7 +37,7 @@ def test_no_npu_does_not_read_or_compile_model(tmp_path):
         def compile_model(self, *_):
             raise AssertionError("A CPU/GPU model must never compile as fallback")
     with pytest.raises(RuntimeError, match="Intel NPU not found"):
-        NPURuntime(tmp_path / "missing", core=Core())
+        OpenVINORuntime(tmp_path / "missing", core=Core())
 
 
 def test_bad_precision_and_masks_rejected():
@@ -68,12 +71,85 @@ def test_compile_disables_wrapper_and_rejects_partial_device_support(mapped_devi
             return Compiled()
     core = Core()
     if mapped_device == "NPU":
-        compile_npu(core, Model(), "text")
+        compile_graph(core, Model(), "text", "NPU")
         assert core.compiled
     else:
         with pytest.raises(RuntimeError, match="does not support"):
-            compile_npu(core, Model(), "text")
+            compile_graph(core, Model(), "text", "NPU")
         assert not core.compiled
+
+
+def test_openvino_enumeration_pins_the_integrated_intel_gpu():
+    hardware_id = "abcdef01" * 4
+
+    class Core:
+        ids = ["0", "1", "2", "3", "4", "4.0"]
+
+        def get_property(self, device, key):
+            if key == "AVAILABLE_DEVICES":
+                assert device == "GPU"
+                return self.ids
+            assert device != "GPU.4.0", "Subdevices must not be offered as adapters"
+            if key == "DEVICE_TYPE":
+                return "DISCRETE" if device == "GPU.0" else "Type.INTEGRATED"
+            if key == "FULL_DEVICE_NAME":
+                return "Intel Arc Graphics"
+            return {"GPU.1": bytes.fromhex(hardware_id), "GPU.2": "0" * 32,
+                    "GPU.3": "12345678" * 4, "GPU.4": "12345678" * 4}[device]
+
+    core = Core()
+    stable_id = "OVGPU-" + hardware_id
+    assert integrated_gpus(core) == [{"id": "GPU.1", "name": "Intel Arc Graphics", "stableID": stable_id}]
+    assert select_igpu(core, stable_id)["id"] == "GPU.1"
+    for invalid in ("GPU", "GPU.0", "CPU", "AUTO:GPU", "OVGPU-" + "12345678" * 4):
+        with pytest.raises(RuntimeError, match="selected Intel integrated GPU is unavailable"):
+            select_igpu(core, invalid)
+    core.ids = ["1"]
+    assert select_igpu(core, stable_id)["id"] == "GPU.1"
+    core.ids = ["0", "2"]
+    with pytest.raises(RuntimeError, match="selected Intel integrated GPU is unavailable"):
+        OpenVINORuntime("unused", intel_igpu=stable_id, core=core)
+
+
+@pytest.mark.parametrize("execution,precision", [
+    (["GPU.2"], "f32"), (["GPU.2"], "f16"), (["GPU.0"], "f32"), (["GPU"], "f32"),
+    (["GPU.2", "CPU"], "f32"), (["NPU"], "f32"), ([], "f32"),
+])
+def test_gpu_compilation_enforces_f32_and_checks_exact_execution_device(execution, precision):
+    class Op:
+        def get_type_name(self): return "MatMul"
+        def get_friendly_name(self): return "projection"
+    class Model:
+        def get_ops(self): return [Op()]
+    class Compiled:
+        def get_property(self, key):
+            if key == "INFERENCE_PRECISION_HINT":
+                return SimpleNamespace(get_type_name=lambda: precision)
+            assert key == "EXECUTION_DEVICES"
+            return execution
+    class Core:
+        assignment = "GPU.2"
+        def query_model(self, model, device, props):
+            assert device == "GPU.2" and props == {"INFERENCE_PRECISION_HINT": "f32"}
+            return {"projection": self.assignment}
+        def compile_model(self, model, device, props):
+            assert device == "GPU.2" and props["ENABLE_PROFILING"] and props["INFERENCE_PRECISION_HINT"] == "f32"
+            assert self.assignment == "GPU.2"
+            return Compiled()
+
+    core = Core()
+    if execution == ["GPU.2"] and precision == "f32":
+        compile_graph(core, Model(), "vision", "GPU.2")
+    else:
+        with pytest.raises(RuntimeError, match="Expected exclusive GPU.2 execution|did not retain FP32"):
+            compile_graph(core, Model(), "vision", "GPU.2")
+    for assignment in ("CPU", "GPU", "GPU.0", "", "AUTO:GPU.2"):
+        core.assignment = assignment
+        with pytest.raises(RuntimeError, match="does not support vision"):
+            compile_graph(core, Model(), "vision", "GPU.2")
+    for target in ("CPU", "GPU", "AUTO:GPU.2", "HETERO:GPU.2,CPU"):
+        with pytest.raises(ValueError, match="explicit Intel accelerator"):
+            compile_graph(core, Model(), "vision", target)
 
 
 def test_bundle_integrity_and_required_media(tmp_path):

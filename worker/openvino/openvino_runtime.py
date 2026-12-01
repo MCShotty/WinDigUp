@@ -1,4 +1,4 @@
-"""All neural-network stages run on Intel NPU. NumPy only transports tensors and checks results.
+"""Run each graph on the chosen Intel NPU or integrated GPU.
 
 The tokenizer, image decoder/resizer and audio feature extractor are host preprocessing. No PyTorch model is
 loaded by this module. AUTO, HETERO, CPU and software inference are deliberately unavailable.
@@ -30,27 +30,69 @@ def only_npu(devices) -> bool:
     return bool(devices) and all(re.fullmatch(r"NPU(?:\.\d+)?", str(d)) for d in devices)
 
 
-def verify_execution(compiled) -> None:
+def integrated_gpus(core) -> list[dict]:
+    try:
+        # Core.available_devices abbreviates a single adapter as GPU. The plugin retains the device number.
+        ids = core.get_property("GPU", "AVAILABLE_DEVICES")
+    except RuntimeError:
+        return []
+    devices = []
+    for device_id in ids:
+        if not re.fullmatch(r"[0-9]+", device_id):
+            continue
+        target = f"GPU.{device_id}"
+        try:
+            kind = core.get_property(target, "DEVICE_TYPE")
+            if str(getattr(kind, "name", kind)).upper().split(".")[-1] != "INTEGRATED":
+                continue
+            raw_uuid = core.get_property(target, "DEVICE_UUID")
+            uuid = raw_uuid.hex() if isinstance(raw_uuid, bytes) else str(raw_uuid).lower().replace("-", "")
+            name = core.get_property(target, "FULL_DEVICE_NAME").strip()
+        except RuntimeError:
+            continue
+        if not re.fullmatch(r"[0-9a-f]{32}", uuid) or not int(uuid, 16) or "intel" not in name.lower():
+            continue
+        devices.append({"id": target, "name": name, "stableID": f"OVGPU-{uuid}"})
+    return [device for device in devices if sum(d["stableID"] == device["stableID"] for d in devices) == 1]
+
+
+def select_igpu(core, stable_id: str) -> dict:
+    for device in integrated_gpus(core):
+        if device["stableID"] == stable_id:
+            return device
+    raise RuntimeError("The selected Intel integrated GPU is unavailable in OpenVINO. Check setup and select it again.")
+
+
+def verify_execution(compiled, device: str) -> None:
     devices = compiled.get_property("EXECUTION_DEVICES")
-    if not only_npu(devices):
-        raise RuntimeError(f"Exclusive Intel NPU execution required, got {devices!r}; CPU fallback disabled")
+    matches = only_npu(devices) if device == "NPU" else bool(devices) and list(devices) == [device]
+    if not matches:
+        raise RuntimeError(f"Expected exclusive {device} execution, got {devices!r}. CPU fallback disabled.")
 
 
-def compile_npu(core, model, name: str):
-    # NPUW can partition an explicit NPU request between NPU and CPU. Do not enable that wrapper.
-    supported = core.query_model(model, "NPU", {"NPU_USE_NPUW": False})
+def compile_graph(core, model, name: str, device: str):
+    if device != "NPU" and not re.fullmatch(r"GPU\.\d+", device):
+        raise ValueError(f"An explicit Intel accelerator is required, got {device!r}")
+    # The NPU wrapper can partition graphs onto the CPU.
+    config = {"NPU_USE_NPUW": False} if device == "NPU" else {"INFERENCE_PRECISION_HINT": "f32"}
+    supported = core.query_model(model, device, config)
+
+    def assigned(target):
+        return only_npu([target]) if device == "NPU" else target == device
+
     unsupported = {op.get_type_name() for op in model.get_ops()
         if op.get_type_name() not in ("Parameter", "Result", "Constant")
-        and not only_npu([supported.get(op.get_friendly_name(), "")])}
+        and not assigned(supported.get(op.get_friendly_name(), ""))}
     if unsupported:
-        raise RuntimeError(f"NPU does not support {name}: {', '.join(sorted(unsupported))}; CPU fallback disabled")
-    compiled = core.compile_model(model, "NPU", {"PERFORMANCE_HINT": "LATENCY", "ENABLE_PROFILING": True,
-                                               "NPU_USE_NPUW": False})
-    verify_execution(compiled)
+        raise RuntimeError(f"{device} does not support {name}: {', '.join(sorted(unsupported))}. CPU fallback disabled.")
+    compiled = core.compile_model(model, device, {**config, "PERFORMANCE_HINT": "LATENCY", "ENABLE_PROFILING": True})
+    verify_execution(compiled, device)
+    if device != "NPU" and compiled.get_property("INFERENCE_PRECISION_HINT").get_type_name() != "f32":
+        raise RuntimeError(f"{device} did not retain FP32 precision for {name}.")
     return compiled
 
 
-def validate_bundle(folder: Path) -> dict:
+def read_manifest(folder: Path) -> dict:
     manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
     if manifest.get("format") != 1 or manifest.get("model") != "google/embeddinggemma-2":
         raise ValueError("Expected a DigUp EmbeddingGemma 2 OpenVINO bundle, format 1")
@@ -58,6 +100,11 @@ def validate_bundle(folder: Path) -> dict:
         raise ValueError("Model manifest fingerprint is invalid; export the bundle again")
     if manifest.get("dim") != 768:
         raise ValueError("EmbeddingGemma 2 output must have 768 dimensions")
+    return manifest
+
+
+def validate_bundle(folder: Path) -> dict:
+    manifest = read_manifest(folder)
     for name, expected in manifest["files"].items():
         path = (folder / name).resolve()
         if not path.is_relative_to(folder.resolve()) or not path.is_file() or digest(path) != expected:
@@ -76,10 +123,10 @@ def validate_bundle(folder: Path) -> dict:
 def check_parity(actual, reference, name: str) -> None:
     a, b = np.asarray(actual), np.asarray(reference)
     if a.shape != b.shape or not np.isfinite(a).all():
-        raise RuntimeError(f"NPU parity failed for {name}: invalid shape or non-finite values")
+        raise RuntimeError(f"OpenVINO parity failed for {name}: invalid shape or non-finite values")
     if a.dtype == np.bool_ or b.dtype == np.bool_:
         if not np.array_equal(a, b):
-            raise RuntimeError(f"NPU parity failed for {name}: different mask")
+            raise RuntimeError(f"OpenVINO parity failed for {name}: different mask")
         return
     a, b = a.astype(np.float64).ravel(), b.astype(np.float64).ravel()
     norm_a, norm_b = np.linalg.norm(a), np.linalg.norm(b)
@@ -89,16 +136,18 @@ def check_parity(actual, reference, name: str) -> None:
         cosine = np.dot(a, b) / (norm_a * norm_b) if norm_a else 0
         valid = cosine >= 0.999 and np.linalg.norm(a - b) / norm_b <= 0.02
     if not valid:
-        raise RuntimeError(f"NPU parity failed for {name}; this model/driver cannot run accurately without CPU fallback")
+        raise RuntimeError(f"OpenVINO parity failed for {name}. Check model and driver compatibility.")
 
 
-class NPURuntime:
-    def __init__(self, folder: str | Path, text_only: bool = False, *, core=None):
+class OpenVINORuntime:
+    def __init__(self, folder: str | Path, text_only: bool = False, *, intel_igpu: str | None = None, core=None):
         if core is None:
             import openvino as ov
             core = ov.Core()
-        if not any(only_npu([device]) for device in core.available_devices):
-            raise RuntimeError("Intel NPU not found. Install the Intel NPU driver; CPU fallback is disabled")
+        self.igpu = select_igpu(core, intel_igpu) if intel_igpu is not None else None
+        self.device = self.igpu["id"] if self.igpu is not None else "NPU"
+        if self.device == "NPU" and not any(only_npu([device]) for device in core.available_devices):
+            raise RuntimeError("Intel NPU not found. Install the Intel NPU driver and check setup again.")
         self.folder = Path(folder).resolve()
         self.manifest = validate_bundle(self.folder)
         self.text_only = text_only
@@ -107,11 +156,10 @@ class NPURuntime:
         names = [f"tokens-{role}", f"text-{role}"]
         if not text_only:
             names += [f"vision-{budget}" for budget in (70, 140, 280, 560, 1120)] + ["audio"]
-        # Compile and verify every required stage before advertising readiness. No partial NPU/CPU pipeline.
         for name in names:
             entry = self.manifest["graphs"][name]
             model = core.read_model(str(self.folder / entry["file"]))
-            compiled = compile_npu(core, model, name)
+            compiled = compile_graph(core, model, name, self.device)
             self.graphs[name] = compiled.create_infer_request()
             with np.load(self.folder / entry["fixture"], allow_pickle=False) as fixture:
                 inputs = {key: fixture[f"input-{key}"] for key in entry["inputs"]}
@@ -127,8 +175,7 @@ class NPURuntime:
 
     def run(self, name: str, inputs: dict) -> list[np.ndarray]:
         request = self.graphs[name]
-        # Explicit NPU compilation is checked again for each request, including cached compiled models.
-        verify_execution(request.get_compiled_model())
+        verify_execution(request.get_compiled_model(), self.device)
         result = request.infer(inputs)
         for item in request.profiling_info:
             if "CPU" in item.exec_type.upper():
@@ -144,14 +191,14 @@ class NPURuntime:
         rows = self.run(f"tokens-{self.role}", {"input_ids": ids})[0]
         if features is not None:
             if int(placeholders.sum()) != len(features):
-                raise ValueError("Media token count differs from NPU encoder output; input was truncated")
+                raise ValueError("Media token count differs from the OpenVINO encoder output. The input was truncated.")
             rows[placeholders] = features  # copy encoder rows, no host embedding/projection/normalization
         return {"inputs_embeds": rows, "attention_mask": mask}
 
     def _vector(self, encoded, features=None, token_id=None):
         vector = self.run(f"text-{self.role}", self._text_inputs(encoded, features, token_id))[0]
         if vector.shape != (1, 768) or not np.isfinite(vector).all() or abs(np.linalg.norm(vector) - 1) >= 0.005:
-            raise RuntimeError("NPU returned an invalid embedding")
+            raise RuntimeError("OpenVINO returned an invalid embedding")
         return vector[0]
 
     def texts(self, texts: list[str]) -> list[np.ndarray]:

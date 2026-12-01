@@ -73,6 +73,7 @@ struct AccelerationTests {
         #expect(Acceleration.nvidiaCUDA.indexDirectory(base: base) == base.appendingPathComponent("nvidia-cuda"))
         #expect(Acceleration.vulkan.indexDirectory(base: base) == base)
         #expect(Acceleration.openvinoNPU.indexDirectory(base: base) == base.appendingPathComponent("openvino-npu"))
+        #expect(Acceleration.openvinoIGPU.indexDirectory(base: base) == base.appendingPathComponent("openvino-igpu"))
         func info(_ revision: String = "abcdefg111111", _ build: String = "build-a", _ precision: String = "cuda-fp32-v1") -> WorkerInfo {
             WorkerInfo(model: "model", revision: revision, runtime: "llama.cpp-vectors2", dtype: "q8_0", dim: 768,
                        textOnly: true, loadSeconds: nil, backend: "nvidia-cuda", precisionProfile: precision, buildIdentity: build)
@@ -87,6 +88,27 @@ struct AccelerationTests {
         let encoded = try JSONSerialization.data(withJSONObject: reference.fields)
         let decoder = JSONDecoder(); decoder.keyDecodingStrategy = .convertFromSnakeCase
         #expect(try decoder.decode(WorkerInfo.self,from:encoded).buildIdentity == reference.buildIdentity)
+    }
+
+    @Test func openvinoGPUProofRequiresThePinnedDeviceAndFP32Profile() {
+        let pin = "OVGPU-0123456789abcdef0123456789abcdef"
+        let environment = ["DIGUP_GPU": pin]
+        func receipt(deviceId: String = "OVGPU-0123456789abcdef0123456789abcdef",
+                     backend: String = "openvino-igpu", precision: String = "openvino-igpu-fp32-v1") -> WorkerInfo {
+            WorkerInfo(model: "google/embeddinggemma-2", revision: "fixture", runtime: "openvino-igpu-v1-fixture",
+                dtype: "fp32-ir-igpu-verified", dim: 768, textOnly: true, loadSeconds: nil,
+                device: "Intel Arc Graphics", executionPolicy: "accelerator-only", backend: backend,
+                deviceId: deviceId, precisionProfile: precision)
+        }
+        let gpu = Acceleration.openvinoIGPU
+        #expect(gpu.verifiesOpenVINOWorker(receipt(), environment: environment))
+        #expect(!gpu.verifiesOpenVINOWorker(receipt(), environment: [:]))
+        #expect(!gpu.verifiesOpenVINOWorker(receipt(deviceId: "GPU.0"), environment: environment))
+        #expect(!gpu.verifiesOpenVINOWorker(receipt(backend: "openvino-npu"), environment: environment))
+        #expect(!gpu.verifiesOpenVINOWorker(receipt(precision: "fp16"), environment: environment))
+        #expect(!Acceleration.openvinoNPU.verifiesOpenVINOWorker(receipt(), environment: environment))
+        #expect(!Acceleration.isOpenVINODeviceID("OVGPU-" + String(repeating: "0", count: 32)))
+        #expect(!Acceleration.isOpenVINODeviceID("AUTO:GPU.0,CPU"))
     }
 
     @Test func cudaFailuresDescribeMemoryAndUnsupportedOperationsWithoutFallback() {
@@ -106,7 +128,7 @@ struct AccelerationTests {
         }
         #expect(GPUAdmission.maximumBackgroundJobs(environment: ["DIGUP_ACCELERATOR":"amd-vulkan", "DIGUP_GPU_JOBS":"2"]) == 2)
         #expect(GPUAdmission.maximumBackgroundJobs(environment: ["DIGUP_RESOURCE_PROFILE":"quiet", "DIGUP_GPU_JOBS":"3"]) == 1)
-        for backend in ["openvino-npu", "metal"] {
+        for backend in ["openvino-npu", "openvino-igpu", "metal"] {
             #expect(GPUAdmission.maximumBackgroundJobs(environment: ["DIGUP_ACCELERATOR":backend, "DIGUP_RESOURCE_PROFILE":"faster", "DIGUP_GPU_JOBS":"3"]) == 1)
         }
         #expect(throws: WorkerError.self) {

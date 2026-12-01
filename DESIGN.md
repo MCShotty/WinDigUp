@@ -20,6 +20,8 @@ Activity occupies the side pane in the larger window and expands across the avai
 
 Settings opens at 660 × 620 logical pixels on Windows. The navigation rail groups General, Activity and Storage under DigUp and the other destinations under Sources. Arrow Up and Down move through the rail. Below 580 CSS pixels, a native picker uses the same groups. Each destination starts at its top and restores its scroll position on return. Drives has direct links from Apps and Activity. Windows settings search has its own destination. Online descriptions are an opt-in Apps source. Lead Model acceleration with the task it enables and place the hardware details beneath a disclosure. Give each save its own feedback. Put an error next to the relevant control and retry with the current draft. Drive choices have Save and Revert.
 
+Show device status and work controls for the selected accelerator. Give OpenVINO paths native browse controls, explain the prerequisites, and make setup checks available before restarting.
+
 Setup opens at 720 × 600 logical pixels. Lead with examples of what file search can find. Keep the step count and actions in the footer, with wrapping status above them. The count includes the optional code step when offered. Move focus to the new step heading after Back or Continue. Name the capability that is ready, show the configured quick search shortcut, and connect model failure to Model acceleration. Preserve the chosen folders when opening that repair destination. Open the Apps scope when the user chooses Open app launcher now.
 
 Whitespace separates source decisions and drive rows. Dividers distinguish adjacent drives. There are no decorative charts or percentages for unknown work.

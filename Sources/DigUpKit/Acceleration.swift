@@ -2,7 +2,31 @@ import Foundation
 
 /// Inference is always on a hardware accelerator. Host preprocessing and I/O are separate from model execution.
 public enum Acceleration: String, Sendable, CaseIterable {
-    case vulkan, amdVulkan = "amd-vulkan", nvidiaCUDA = "nvidia-cuda", openvinoNPU = "openvino-npu", metal
+    case vulkan, amdVulkan = "amd-vulkan", nvidiaCUDA = "nvidia-cuda"
+    case openvinoNPU = "openvino-npu", openvinoIGPU = "openvino-igpu", metal
+
+    public var usesOpenVINO: Bool { self == .openvinoNPU || self == .openvinoIGPU }
+
+    public static func isOpenVINODeviceID(_ value: String) -> Bool {
+        guard value.hasPrefix("OVGPU-") else { return false }
+        let uuid = value.utf8.dropFirst(6)
+        return uuid.count == 32 && uuid.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+            && uuid.contains { $0 != 48 }
+    }
+
+    public func verifiesOpenVINOWorker(_ info: WorkerInfo, environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
+        guard info.executionPolicy == "accelerator-only", info.dim == 768 else { return false }
+        switch self {
+        case .openvinoNPU:
+            return info.device?.hasPrefix("NPU") == true
+        case .openvinoIGPU:
+            guard let selected = environment["DIGUP_GPU"], Self.isOpenVINODeviceID(selected) else { return false }
+            return info.backend == rawValue && info.deviceId == selected
+                && info.runtime.hasPrefix("openvino-igpu-v1-") && info.precisionProfile == "openvino-igpu-fp32-v1"
+        default:
+            return false
+        }
+    }
 
     public static let cudaPrecision = "cuda-fp32-v1"
     /// Matches the shipped real-code targets; unknown future SMs require a new validated build.
@@ -24,7 +48,7 @@ public enum Acceleration: String, Sendable, CaseIterable {
         switch self {
         case .nvidiaCUDA: "cuda"
         case .metal: "metal"
-        case .openvinoNPU: "openvino"
+        case .openvinoNPU, .openvinoIGPU: "openvino"
         default: "vulkan"
         }
     }
@@ -32,7 +56,7 @@ public enum Acceleration: String, Sendable, CaseIterable {
     /// --index is always the base directory, including when its last component resembles a backend name.
     public func indexDirectory(base: URL) -> URL {
         switch self {
-        case .nvidiaCUDA, .openvinoNPU: base.appendingPathComponent(rawValue).standardizedFileURL
+        case .nvidiaCUDA, .openvinoNPU, .openvinoIGPU: base.appendingPathComponent(rawValue).standardizedFileURL
         default: base.standardizedFileURL
         }
     }
@@ -44,7 +68,7 @@ public enum Acceleration: String, Sendable, CaseIterable {
         case .amdVulkan: return device.vendorID == 0x1002
         case .vulkan: return device.vendorID != 0x10de && device.vendorID != 0
         case .metal: return true
-        case .openvinoNPU: return false
+        case .openvinoNPU, .openvinoIGPU: return false
         }
     }
 
@@ -74,7 +98,7 @@ public enum Acceleration: String, Sendable, CaseIterable {
 
     public static func selected(environment: [String: String] = ProcessInfo.processInfo.environment) throws -> Self {
         if environment["DIGUP_DEVICE"]?.lowercased() == "cpu" {
-            throw WorkerError.failed("CPU inference is disabled. Choose NVIDIA CUDA, AMD Vulkan or OpenVINO NPU.")
+            throw WorkerError.failed("Choose a GPU or NPU accelerator. CPU inference is disabled.")
         }
         if environment["DIGUP_WORKER_DIR"] != nil {
             throw WorkerError.failed("Unverified worker overrides are disabled by the accelerator-only policy.")

@@ -54,7 +54,7 @@ let usage = """
 
     The model: EmbeddingGemma 2 on llama.cpp, from $DIGUP_MODELS (only there, when set), else
     ~/Library/Application Support/DigUp/Models or the Hugging Face cache. DIGUP_ACCELERATOR chooses vulkan,
-    amd-vulkan, nvidia-cuda or openvino-npu. DIGUP_GPU_JOBS is 0 (automatic), 1, 2, or 3.
+    amd-vulkan, nvidia-cuda, openvino-npu or openvino-igpu. DIGUP_GPU_JOBS is 0 (automatic), 1, 2, or 3.
     DIGUP_RESOURCE_PROFILE is quiet, balanced (default), or faster; it never raises a saved GPU job limit.
     CPU inference and unverified worker overrides are disabled.
     """
@@ -226,7 +226,7 @@ private final class WorkerLogs: @unchecked Sendable {
     }
 }
 
-/// Strict GPU llama.cpp, or the worker that verifies every OpenVINO graph on Intel NPU.
+/// OpenVINO validates each graph on the configured Intel accelerator before returning a worker.
 func makeEmbedder(textOnly: Bool, log: URL, qos: QualityOfService = .default) throws -> any Embedder {
     try Acceleration.requireInferenceReady()
     try FileManager.default.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -234,9 +234,10 @@ func makeEmbedder(textOnly: Bool, log: URL, qos: QualityOfService = .default) th
         config.log = log
         config.qos = qos
         let worker = try EmbeddingWorker(config, textOnly: textOnly)
-        guard worker.info.executionPolicy == "accelerator-only", worker.info.device?.hasPrefix("NPU") == true else {
+        let backend = try Acceleration.selected()
+        guard backend.verifiesOpenVINOWorker(worker.info) else {
             worker.close()
-            throw WorkerError.failed("OpenVINO worker did not verify exclusive NPU execution")
+            throw WorkerError.failed("OpenVINO worker did not verify execution on the selected accelerator")
         }
         return worker
     }
@@ -281,7 +282,7 @@ func makeEmbedder(textOnly: Bool, log: URL, qos: QualityOfService = .default) th
 
 /// `makeEmbedder`'s vector source when it's known without starting it: llama.cpp's always is.
 func embedderSource() -> String? {
-    (try? Acceleration.selected()) == .openvinoNPU ? nil : LlamaEmbedder.modelInfo.vectorSource
+    (try? Acceleration.selected())?.usesOpenVINO == true ? nil : LlamaEmbedder.modelInfo.vectorSource
 }
 
 func estimate(_ args: Arguments) throws {
@@ -703,12 +704,12 @@ do {
     }
     switch command {
     case "accelerator":
-        _ = try Acceleration.selected()
+        let backend = try Acceleration.selected()
         if args.flags.contains("--list") { emit(try LlamaEmbedder.deviceInventory()); break }
-        if try Acceleration.selected() == .openvinoNPU {
+        if backend.usesOpenVINO {
             let model = try makeEmbedder(textOnly: false, log: args.indexFolder.appendingPathComponent("worker.log"))
             defer { model.close() }
-            emit(["device": model.info.device ?? "", "execution_policy": model.info.executionPolicy ?? ""])
+            emit(model.info.fields)
         } else {
             let value = try LlamaEmbedder.verifyDevice()
             var result = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as! [String: Any]

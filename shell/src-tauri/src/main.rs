@@ -802,6 +802,7 @@ fn main() {
             remove_folder, index_folder_first, set_skipped, set_skip_types, set_index_hours, code_setup_info, set_code_folders, choose_code_folders,
             remove_code_folder, turn_off_code, set_code_editor, window_resized, copy_file, drag_out, set_hotkey, hold_hotkey,
             set_tray_click, check_for_updates, offer_update, set_update_checks, open_licenses, set_acceleration, accelerator_devices,
+            choose_openvino_path, check_openvino, open_openvino_guide,
             enrichment_commands::set_app_enrichment_options, enrichment_commands::refresh_app_descriptions,
             enrichment_commands::clear_app_descriptions, enrichment_commands::open_app_description_source,
             discovery_commands::discovery_status, discovery_commands::discovery_volumes, discovery_commands::refresh_discovery_volumes,
@@ -1638,7 +1639,7 @@ fn storage(shell: &Shell) -> Value {
         ["", "-wal", "-shm"].iter().filter_map(|end| std::fs::metadata(index.join(format!("{name}{end}"))).ok()).map(|file| file.len()).sum()
     };
     let acceleration = shell.settings.lock().unwrap().acceleration.clone();
-    let models = if acceleration.backend == "openvino-npu" {
+    let models = if acceleration.uses_openvino() {
         (!acceleration.models.is_empty()).then(|| PathBuf::from(acceleration.models))
     } else {
         shell.options.models.clone().or_else(|| {
@@ -1849,6 +1850,48 @@ async fn accelerator_devices(shell: State<'_, Arc<Shell>>) -> Result<Value, Stri
     let launch = shell.launch(vec!["accelerator".into(), "--list".into(), "--json".into()], "accelerators.log");
     tauri::async_runtime::spawn_blocking(move || accelerator_probe::run(&launch, Duration::from_secs(15)))
         .await.map_err(|e|e.to_string())?
+}
+
+#[tauri::command]
+async fn choose_openvino_path(app: AppHandle, field: String) -> Result<Option<String>, String> {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    let done = move |selection| { let _ = sender.send(selection); };
+    match field.as_str() {
+        "python" => {
+            let picker = app.dialog().file().set_title("Choose the OpenVINO Python executable");
+            let picker = if cfg!(windows) { picker.add_filter("Executable", &["exe"]) } else { picker };
+            picker.pick_file(done);
+        }
+        "models" => app.dialog().file().set_title("Choose the exported OpenVINO model folder").pick_folder(done),
+        _ => return Err("Choose a Python executable or an exported model folder.".into()),
+    }
+    Ok(receiver.await.ok().flatten().and_then(|file| file.into_path().ok()).map(|path| path.display().to_string()))
+}
+
+#[tauri::command]
+async fn check_openvino(shell: State<'_, Arc<Shell>>, backend: String, python: String, models: String) -> Result<Value, String> {
+    let selection = acceleration::Acceleration { backend, python, models, ..Default::default() };
+    if !selection.uses_openvino() { return Err("Choose an OpenVINO accelerator to check setup.".into()); }
+    selection.validate_openvino_paths()?;
+    let script = std::env::var_os("DIGUP_OPENVINO_WORKER").map(PathBuf::from)
+        .unwrap_or_else(|| shell.options.helper.with_file_name("openvino").join("digup_openvino.py"));
+    if !script.is_file() { return Err("This installation is missing the OpenVINO worker. Reinstall DigUp to restore it.".into()); }
+    let launch = Launch {
+        program: selection.python.into(),
+        args: vec!["-I".into(), script.display().to_string(), "--models".into(), selection.models,
+                   "--check".into(), selection.backend],
+        env: vec![("HF_HUB_OFFLINE".into(), "1".into()), ("PYTHONUTF8".into(), "1".into())],
+        log: Some(shell.logs.join("accelerators.log")),
+        background: false,
+    };
+    tauri::async_runtime::spawn_blocking(move || accelerator_probe::run(&launch, Duration::from_secs(15)))
+        .await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+fn open_openvino_guide(app: AppHandle) -> Result<(), String> {
+    app.opener().open_url("https://github.com/MCShotty/WinDigUp/blob/main/docs/acceleration.md#intel-npu-openvino", None::<&str>)
+        .map_err(|error| error.to_string())
 }
 
 fn apply_cached_counts(shell: &Shell, reply: &Value) {

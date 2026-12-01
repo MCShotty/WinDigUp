@@ -12,7 +12,7 @@ import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from npu_runtime import bundle_id, digest
+from openvino_runtime import bundle_id, digest
 import numpy as np
 import openvino as ov
 import torch

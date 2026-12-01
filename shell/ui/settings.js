@@ -28,6 +28,9 @@ let displayedBackend = null;
 let deviceProbe = null;
 let deviceProbeStarted = false;
 let deviceProbeBusy = false;
+let openvinoCheckKey = null;
+let checkingOpenVINO = false;
+let applyingAcceleration = false;
 const gpuDrafts = new Map();
 const priorityPending = new Set();
 let summaries = null;        // what's indexed under each folder (search-service's summaries)
@@ -134,17 +137,13 @@ function renderGeneral() {
     $("gpu-device").value = acceleration.selectionRequired ? "" : acceleration.gpu || "";
     displayedBackend = acceleration.backend;
     gpuDrafts.set(displayedBackend, $("gpu-device").value);
-    $("npu-python").value = acceleration.python || "";
-    $("npu-models").value = acceleration.models || "";
+    $("openvino-python").value = acceleration.python || "";
+    $("openvino-models").value = acceleration.models || "";
     $("gpu-jobs").value=String(acceleration.jobs||0);
     renderResourceProfile(acceleration.resourceProfile);
   }
   $("accelerator").querySelector('option[value="metal"]').hidden = !/Mac/.test(navigator.platform);
   showAcceleratorOptions();
-  const notice = acceleration.discoveryError || acceleration.migrationNotice || (acceleration.discoveryPending ? "Discovering hardware. App name search and launching are ready." : "");
-  $("accelerator-migration").textContent = notice;
-  $("accelerator-migration").hidden = !notice;
-  if (!deviceProbeStarted) { deviceProbeStarted = true; refreshGPUDevices(); }
   $("login-option").hidden = !info.canOpenAtLogin;
   $("login").checked = info.openAtLogin;
   $("tray-click-option").hidden = !info.canChooseTrayClick;
@@ -182,23 +181,42 @@ function renderResourceProfile(value) {
 }
 
 function showAcceleratorOptions() {
-  const npu = $("accelerator").value === "openvino-npu";
-  $("npu-options").hidden = !npu;
-  $("gpu-options").hidden = npu;
-  $("gpu-jobs-control").hidden=npu||$("accelerator").value==="metal";
-  $("resource-profile").disabled = (npu || $("accelerator").value === "metal") && !unsupportedResourceProfile($("resource-profile").value);
-  $("gpu-device").placeholder = $("accelerator").value === "nvidia-cuda" ? "Automatic, CUDA0, or a discovered GPU UUID" : "Automatic, or a discovered non-NVIDIA GPU";
+  const backend = $("accelerator").value;
+  const openvino = usesOpenVINO(backend), gpu = !openvino && backend !== "metal";
+  const unsupportedProfile = unsupportedResourceProfile($("resource-profile").value);
+  $("openvino-options").hidden = !openvino;
+  $("gpu-options").hidden = $("gpu-jobs-control").hidden = !gpu;
+  $("gpu-resource-options").hidden = $("resource-profile").disabled = !gpu && !unsupportedProfile;
+  $("resource-profile-note").hidden = !gpu;
+  $("resource-profile-label").textContent = gpu ? "Background GPU resource use" : "Saved GPU resource profile";
+  if (openvino) {
+    const driver = backend === "openvino-npu" ? "NPU" : "graphics";
+    $("openvino-prerequisites").textContent = `Install the Intel ${driver} driver, set up Python with OpenVINO, and export the model bundle. Open the guide for the steps.`;
+  }
+  if (openvinoCheckKey && openvinoCheckKey !== JSON.stringify(openvinoDraft())) clearOpenVINOCheck();
+  const saved = info.acceleration;
+  const notice = saved?.backend === backend
+    ? saved.discoveryError || saved.migrationNotice || (saved.discoveryPending ? "Checking available accelerators. App names and launching are ready." : "")
+    : "";
+  $("accelerator-migration").textContent = notice;
+  $("accelerator-migration").hidden = !notice;
+  $("gpu-device").placeholder = backend === "nvidia-cuda" ? "Automatic, CUDA0, or a discovered GPU UUID" : "Automatic, or a discovered non-NVIDIA GPU";
+  if (gpu && !deviceProbeStarted) { deviceProbeStarted = true; refreshGPUDevices(); }
   renderGPUDevices();
+  updateAccelerationActions();
 }
 $("accelerator").onchange = () => {
-  if (displayedBackend) gpuDrafts.set(displayedBackend, $("gpu-device").value);
+  if (displayedBackend && !usesOpenVINO(displayedBackend)) gpuDrafts.set(displayedBackend, $("gpu-device").value);
   displayedBackend = $("accelerator").value;
   $("gpu-device").value = gpuDrafts.get(displayedBackend) || "";
   editAcceleration();
+  clearOpenVINOCheck();
+  clearSaveFeedback("acceleration-feedback");
   showAcceleratorOptions();
 };
 
 function renderGPUDevices() {
+  if ($("gpu-options").hidden) return;
   const backend = $("accelerator").value === "nvidia-cuda" ? "cuda" : $("accelerator").value === "metal" ? "metal" : "vulkan";
   const devices = (deviceProbe?.devices || []).filter(d => d.backend === backend && d.available && (backend !== "vulkan" || d.vendorID !== 0x10de)
     && ($("accelerator").value !== "amd-vulkan" || d.vendorID === 0x1002));
@@ -235,25 +253,132 @@ function editAcceleration() {
   accelerationDirty = true;
   accelerationRevision++;
 }
-for (const id of ["gpu-device", "npu-python", "npu-models", "gpu-jobs", "resource-profile"]) $(id).oninput = editAcceleration;
+for (const id of ["gpu-device", "gpu-jobs", "resource-profile"]) $(id).oninput = editAcceleration;
 $("resource-profile").onchange = () => { renderResourceProfile($("resource-profile").value); showAcceleratorOptions(); };
+
+function usesOpenVINO(backend) { return backend === "openvino-npu" || backend === "openvino-igpu"; }
+
+function openvinoDraft() {
+  return { backend: $("accelerator").value, python: $("openvino-python").value.trim(), models: $("openvino-models").value.trim() };
+}
+
+function updateAccelerationActions() {
+  const { backend, python, models } = openvinoDraft();
+  const needsDevice = backend === "openvino-igpu" && !$("openvino-device-option").hidden && !$("openvino-device").value;
+  $("check-openvino").disabled = !python || !models || checkingOpenVINO || applyingAcceleration;
+  $("apply-accelerator").disabled = applyingAcceleration || (usesOpenVINO(backend) && (!python || !models || checkingOpenVINO || needsDevice));
+  if (usesOpenVINO(backend) && (!python || !models)) setOpenVINOStatus("Choose the Python executable and model folder to continue.");
+}
+
+function setOpenVINOStatus(message, problem = false) {
+  const status = $("openvino-status");
+  if (status.textContent !== message) status.textContent = message;
+  status.classList.toggle("problem", problem);
+}
+
+function clearOpenVINOCheck() {
+  openvinoCheckKey = null;
+  $("openvino-device-option").hidden = true;
+  $("openvino-device").replaceChildren();
+  setOpenVINOStatus("");
+}
+
+function editOpenVINOPaths() {
+  editAcceleration();
+  clearOpenVINOCheck();
+  updateAccelerationActions();
+}
+
+async function checkOpenVINO(refresh = false) {
+  const draft = openvinoDraft(), key = JSON.stringify(draft);
+  if (!refresh && key === openvinoCheckKey) return true;
+  const revision = accelerationRevision;
+  checkingOpenVINO = true;
+  clearOpenVINOCheck();
+  setOpenVINOStatus("Checking the Python environment, model manifest and Intel device…");
+  updateAccelerationActions();
+  try {
+    const reply = await invoke("check_openvino", draft);
+    if (revision !== accelerationRevision || key !== JSON.stringify(openvinoDraft())) return false;
+    if (reply?.schemaVersion !== 1 || reply.probeOnly !== true || !Array.isArray(reply.devices)) {
+      throw new Error("OpenVINO setup could not be checked. Try Check setup again.");
+    }
+    const igpu = draft.backend === "openvino-igpu";
+    if (!reply.devices.length) throw new Error(igpu
+      ? "OpenVINO found no Intel integrated GPU with a stable device ID. Check the Intel graphics driver and OpenVINO setup."
+      : "OpenVINO found no Intel NPU. Check the Intel NPU driver and OpenVINO setup.");
+    if (igpu) {
+      const input = $("openvino-device"), previous = gpuDrafts.get(draft.backend);
+      input.replaceChildren(new Option("Choose an Intel integrated GPU", ""),
+        ...reply.devices.map(device => new Option(device.name, device.stableID)));
+      input.value = reply.devices.some(device => device.stableID === previous) ? previous
+        : !previous && reply.devices.length === 1 ? reply.devices[0].stableID : "";
+      if (input.value) gpuDrafts.set(draft.backend, input.value);
+      $("openvino-device-option").hidden = false;
+    }
+    openvinoCheckKey = key;
+    setOpenVINOStatus(igpu && !$("openvino-device").value
+      ? "Choose the Intel integrated GPU DigUp should use."
+      : "OpenVINO found the device and read the model manifest. DigUp verifies model execution after restart.");
+    return true;
+  } catch (error) {
+    if (revision === accelerationRevision && key === JSON.stringify(openvinoDraft())) setOpenVINOStatus(error?.message || String(error), true);
+    return false;
+  } finally {
+    checkingOpenVINO = false;
+    updateAccelerationActions();
+  }
+}
+
+for (const field of ["python", "models"]) {
+  const input = $("openvino-" + field);
+  input.oninput = editOpenVINOPaths;
+  $("browse-openvino-" + field).onclick = async () => {
+    try {
+      const path = await invoke("choose_openvino_path", { field });
+      if (path && usesOpenVINO($("accelerator").value)) {
+        input.value = path;
+        editOpenVINOPaths();
+        input.focus();
+      }
+    } catch (error) { setOpenVINOStatus(error?.message || String(error), true); }
+  };
+}
+$("check-openvino").onclick = () => checkOpenVINO(true);
+$("open-openvino-guide").onclick = () => invoke("open_openvino_guide").catch(error => setOpenVINOStatus(error?.message || String(error), true));
+$("openvino-device").onchange = () => {
+  gpuDrafts.set("openvino-igpu", $("openvino-device").value);
+  editAcceleration();
+  setOpenVINOStatus($("openvino-device").value ? "DigUp will verify the model on this GPU after restart." : "Choose the Intel integrated GPU DigUp should use.");
+  updateAccelerationActions();
+};
+
 async function applyAcceleration() {
   const button = $("apply-accelerator");
   if (button.disabled) return;
   const revision = accelerationRevision;
   const hadFocus = document.activeElement === button;
+  const draft = openvinoDraft();
+  const openvino = usesOpenVINO(draft.backend);
   clearSaveFeedback("acceleration-feedback");
-  button.disabled = true;
+  applyingAcceleration = true;
+  updateAccelerationActions();
   try {
+    if (openvino && (!await checkOpenVINO() || revision !== accelerationRevision)) return;
+    const igpu = draft.backend === "openvino-igpu";
+    if (igpu && !$("openvino-device").value) { $("openvino-device").focus(); return; }
     await invoke("set_acceleration", { acceleration: {
-      backend: $("accelerator").value, gpu: $("gpu-device").value.trim(), jobs:Number($("gpu-jobs").value),
+      ...draft,
+      gpu: igpu ? $("openvino-device").value : openvino ? "" : $("gpu-device").value.trim(),
+      jobs:Number($("gpu-jobs").value),
       resourceProfile: $("resource-profile").value,
-      python: $("npu-python").value.trim(), models: $("npu-models").value.trim(),
     } });
   } catch (error) {
-    button.disabled = false;
-    if (hadFocus && activeTab === "general" && document.activeElement === document.body) button.focus({ preventScroll: true });
     if (revision === accelerationRevision) showSaveFailure("acceleration-feedback", button, error, applyAcceleration);
+  } finally {
+    applyingAcceleration = false;
+    updateAccelerationActions();
+    if (hadFocus && activeTab === "general" && document.activeElement === document.body) button.focus({ preventScroll: true });
   }
 }
 $("apply-accelerator").onclick = applyAcceleration;
@@ -669,16 +794,19 @@ $("code-off-go").onclick = async () => {
 
 function renderStorage() {
   const storage = info.storage || {}, model = (info.state || {}).model || {};
-  const npu = info.acceleration?.backend === "openvino-npu";
-  const states = { ready: npu ? "Verified on Intel NPU" : "Downloaded", checking: npu ? "Verifying NPU execution…" : "Checking…",
+  const backend = info.acceleration?.backend;
+  const openvino = usesOpenVINO(backend);
+  const device = backend === "openvino-igpu" ? "Intel integrated GPU" : "Intel NPU";
+  const states = { ready: openvino ? `Verified on ${device}` : "Downloaded", checking: openvino ? `Verifying ${device} execution…` : "Checking…",
     waiting: "Waiting for the network", failed: "Model unavailable" };
   $("model-status").textContent = model.state === "downloading"
     ? `Downloading · ${model.total ? Math.floor((100 * model.bytes) / model.total) : 0}%` : states[model.state] || "";
+  $("model-package").textContent = "Google · Apache 2.0 · " + (openvino ? "OpenVINO bundle" : "865 MB");
   pathButton($("model-path"), storage.models);
   $("index-size").textContent = bytes(storage.indexBytes || 0) + (storage.codeBytes ? ` (code ${bytes(storage.codeBytes)})` : "");
   pathButton($("index-path"), storage.index);
   $("version").textContent = `DigUp ${info.version || ""} · EmbeddingGemma 2 by Google (Apache 2.0), `
-    + (npu ? "run by OpenVINO on NPU (Apache 2.0)." : "run by llama.cpp on GPU (MIT).");
+    + (openvino ? `run by OpenVINO on ${device} (Apache 2.0).` : "run by llama.cpp on GPU (MIT).");
   $("licenses").hidden = !info.licenses;
 }
 

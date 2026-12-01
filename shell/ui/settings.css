@@ -34,6 +34,8 @@ main.settings input.field, main.settings select.field { min-block-size:36px; max
 .settings-inline-actions .link { padding-block:6px; }
 .accelerator-intro { margin-top: 0; }
 #acceleration-title { scroll-margin-block-start:12px; }
+.path-input { display:flex; flex-wrap:wrap; gap:var(--ui-gap); }
+.path-input .field { flex:1 1 22ch; min-inline-size:0; }
 .accelerator-details { margin: 16px 0 12px; }
 .accelerator-details summary { color: var(--action-link); cursor: pointer; width: fit-content; padding-block: 5px; }
 .accelerator-details .note { margin-top: 6px; }

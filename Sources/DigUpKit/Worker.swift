@@ -132,16 +132,16 @@ public struct WorkerConfig: Sendable {
         return config
     }
 
-    /// The verified OpenVINO NPU worker, when explicitly selected. Other production worker overrides are disabled.
+    /// The OpenVINO worker for an explicitly selected Intel accelerator.
     public static func fromEnvironment() throws -> WorkerConfig? {
         let acceleration = try Acceleration.selected()
-        guard acceleration == .openvinoNPU else { return nil }
+        guard acceleration.usesOpenVINO else { return nil }
         let env = ProcessInfo.processInfo.environment
         guard let python = env["DIGUP_OPENVINO_PYTHON"], !python.isEmpty,
             let models = env["DIGUP_OPENVINO_MODELS"], !models.isEmpty
         else {
             throw WorkerError.notFound(
-                "OpenVINO NPU needs a Python environment and exported model bundle in Settings → General.")
+                "Choose the OpenVINO Python environment and exported model bundle in Settings → General.")
         }
         guard
             let script = env["DIGUP_OPENVINO_WORKER"].map({ URL(fileURLWithPath: $0) })
@@ -156,6 +156,12 @@ public struct WorkerConfig: Sendable {
         var config = WorkerConfig(
             executable: URL(fileURLWithPath: python),
             arguments: ["-I", script.path, "--models", models])
+        if acceleration == .openvinoIGPU {
+            guard let device = env["DIGUP_GPU"], Acceleration.isOpenVINODeviceID(device) else {
+                throw WorkerError.notFound("Check OpenVINO setup and select the Intel integrated GPU in Settings → General.")
+            }
+            config.arguments += ["--intel-igpu", device]
+        }
         config.environment = ["HF_HUB_OFFLINE": "1", "TOKENIZERS_PARALLELISM": "false", "PYTHONUTF8": "1"]
         return config
     }

@@ -59,6 +59,22 @@ impl Default for Acceleration {
 }
 
 impl Acceleration {
+    pub fn uses_openvino(&self) -> bool {
+        matches!(self.backend.as_str(), "openvino-npu" | "openvino-igpu")
+    }
+
+    pub fn validate_openvino_paths(&self) -> Result<(), String> {
+        let python = Path::new(&self.python);
+        if !python.is_absolute() || !python.is_file() {
+            return Err("Choose the Python executable from your OpenVINO environment.".into());
+        }
+        let models = Path::new(&self.models);
+        if !models.is_absolute() || !models.join("manifest.json").is_file() {
+            return Err("Choose the exported model folder containing manifest.json.".into());
+        }
+        Ok(())
+    }
+
     /// Only stored settings use migration. Explicit CLI/backend requests cannot execute the removed mode.
     pub fn migrate(&mut self) -> bool {
         if self.version >= SCHEMA { return false; }
@@ -96,32 +112,33 @@ impl Acceleration {
         if self.backend == "nvidia-vulkan" {
             return Err("NVIDIA Vulkan has been removed. Select NVIDIA CUDA for RTX 20-series and newer.".into());
         }
-        if !["vulkan", "amd-vulkan", "nvidia-cuda", "openvino-npu", "metal"].contains(&self.backend.as_str()) {
-            return Err("Choose NVIDIA CUDA, AMD Vulkan or Intel NPU. CPU inference is disabled.".into());
+        if !self.uses_openvino() && !["vulkan", "amd-vulkan", "nvidia-cuda", "metal"].contains(&self.backend.as_str()) {
+            return Err("Choose a GPU or NPU accelerator. CPU inference is disabled.".into());
         }
         if self.backend == "nvidia-cuda" && (self.gpu.starts_with("Vulkan") || self.gpu.starts_with("VK-"))
             || matches!(self.backend.as_str(), "vulkan" | "amd-vulkan") && (self.gpu.starts_with("CUDA") || self.gpu.starts_with("GPU-")) {
             return Err("The selected GPU identifier belongs to another backend. Re-select the GPU.".into());
         }
-        if self.backend == "openvino-npu" {
-            if !Path::new(&self.python).is_absolute() || !Path::new(&self.python).is_file() {
-                return Err("Choose the absolute path to the OpenVINO environment's python.exe.".into());
-            }
-            if !Path::new(&self.models).is_absolute() || !Path::new(&self.models).join("manifest.json").is_file() {
-                return Err("Choose an exported OpenVINO model bundle containing manifest.json.".into());
-            }
+        if self.uses_openvino() {
+            self.validate_openvino_paths()?;
+        }
+        if self.backend == "openvino-igpu" && !self.gpu.strip_prefix("OVGPU-").is_some_and(|id| {
+            id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                && id.bytes().any(|b| b != b'0')
+        }) {
+            return Err("Check OpenVINO setup and select the Intel integrated GPU.".into());
         }
         Ok(())
     }
 
     /// Both the CLI and shell receive a base index; scoping is applied once, never guessed from its name.
     pub fn index_directory(&self, base: &Path) -> PathBuf {
-        if matches!(self.backend.as_str(), "nvidia-cuda" | "openvino-npu") { base.join(&self.backend) }
+        if self.uses_openvino() || self.backend == "nvidia-cuda" { base.join(&self.backend) }
         else { base.to_owned() }
     }
 
     pub fn background_jobs(&self) -> u8 {
-        if !self.resource_profile.is_supported() || self.resource_profile == ResourceProfile::Quiet || matches!(self.backend.as_str(), "openvino-npu" | "metal") { return 1; }
+        if !self.resource_profile.is_supported() || self.resource_profile == ResourceProfile::Quiet || self.uses_openvino() || self.backend == "metal" { return 1; }
         if self.jobs == 0 { 3 } else { self.jobs.min(3) }
     }
 
@@ -190,7 +207,7 @@ mod tests {
             assert_eq!(old.backend,backend); assert_eq!(old.gpu,"Vulkan1");
             assert!(!old.migrate()); assert!(old.confirmed().ready());
         }
-        for backend in ["metal","openvino-npu"] {
+        for backend in ["metal","openvino-npu","openvino-igpu"] {
             let mut old: Acceleration=serde_json::from_value(json!({"backend":backend,"python":"keep","models":"bundle"})).unwrap();
             old.migrate(); assert_eq!(old.python,"keep"); assert_eq!(old.models,"bundle"); assert!(old.ready());
         }
@@ -215,6 +232,31 @@ mod tests {
     fn index_names_are_base_directories_even_when_named_like_a_backend() {
         let config=Acceleration { backend:"nvidia-cuda".into(),..Default::default() };
         assert_eq!(config.index_directory(Path::new("nvidia-cuda")), Path::new("nvidia-cuda").join("nvidia-cuda"));
+    }
+
+    #[test]
+    fn openvino_igpu_requires_a_stable_pin_and_has_its_own_index() {
+        let root = std::env::temp_dir().join(format!("digup-openvino-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&root).unwrap();
+        let python = root.join("python.exe");
+        std::fs::write(&python, []).unwrap();
+        let pin = "OVGPU-0123456789abcdef0123456789abcdef";
+        let mut config = Acceleration {
+            backend: "openvino-igpu".into(), gpu: pin.into(),
+            python: python.to_string_lossy().into_owned(), models: root.to_string_lossy().into_owned(),
+            ..Default::default()
+        }.confirmed();
+        assert!(config.validate().unwrap_err().contains("manifest.json"));
+        std::fs::write(root.join("manifest.json"), b"{}").unwrap();
+        assert!(config.validate().is_ok());
+        assert_eq!(config.index_directory(Path::new("index")), Path::new("index").join("openvino-igpu"));
+        assert!(config.environment().contains(&("DIGUP_GPU".into(), pin.into())));
+        for invalid in ["", "GPU.0", "CPU", "OVGPU-00000000000000000000000000000000"] {
+            config.gpu = invalid.into();
+            assert!(config.validate().unwrap_err().contains("select the Intel integrated GPU"));
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -247,7 +289,7 @@ mod tests {
         assert!(unsupported.validate().is_err());
         let roundtrip: Acceleration = serde_json::from_value(serde_json::to_value(&quiet).unwrap()).unwrap();
         assert_eq!(roundtrip.resource_profile, ResourceProfile::Quiet);
-        for backend in ["openvino-npu", "metal"] {
+        for backend in ["openvino-npu", "openvino-igpu", "metal"] {
             assert_eq!(Acceleration { backend: backend.into(), jobs:3, resource_profile:ResourceProfile::Faster, ..original.clone() }.background_jobs(), 1);
         }
     }

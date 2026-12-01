@@ -109,8 +109,10 @@
         <option value="amd-vulkan">AMD Vulkan · RDNA1 / RX 5000 and newer</option>
         <option value="nvidia-cuda">NVIDIA CUDA · RTX 20-series and newer</option>
         <option value="openvino-npu">Intel NPU · OpenVINO</option>
+        <option value="openvino-igpu">Intel integrated GPU · OpenVINO</option>
         <option value="metal">Apple Metal</option>
       </select>
+      <p id="accelerator-migration" class="note" role="status" hidden></p>
       <div id="gpu-options">
         <label for="gpu-device">GPU device (optional)</label>
         <input class="field" id="gpu-device" list="gpu-devices" placeholder="Automatic, or choose a discovered GPU" spellcheck="false">
@@ -118,28 +120,43 @@
         <button id="refresh-gpus" type="button">Refresh devices</button>
         <p id="gpu-discovery" class="note" role="status"></p>
       </div>
-      <label for="resource-profile">Background GPU resource use</label>
-      <select id="resource-profile" class="field" aria-describedby="resource-profile-note"><option value="quiet">Quiet</option><option value="balanced">Balanced</option><option value="faster">Faster</option></select>
-      <p id="resource-profile-message" class="note problem" role="status" hidden></p>
-      <p id="resource-profile-note" class="note">Quiet runs one background GPU job. Balanced and Faster allow the same number of jobs, subject to available GPU memory. Search always has priority.</p>
+      <div id="gpu-resource-options">
+        <label for="resource-profile" id="resource-profile-label">Background GPU resource use</label>
+        <select id="resource-profile" class="field" aria-describedby="resource-profile-note resource-profile-message"><option value="quiet">Quiet</option><option value="balanced">Balanced</option><option value="faster">Faster</option></select>
+        <p id="resource-profile-message" class="note problem" role="status" hidden></p>
+        <p id="resource-profile-note" class="note">Quiet runs one background GPU job. Balanced and Faster allow the same number of jobs, subject to available GPU memory. Search always has priority.</p>
+      </div>
       <div id="gpu-jobs-control" class="gpu-jobs-control">
         <label for="gpu-jobs">Concurrent GPU jobs</label>
         <select id="gpu-jobs" class="field"><option value="0">Automatic, up to 3</option><option value="1">1</option><option value="2">2</option><option value="3">3</option></select>
         <p class="note">Text requests are batched automatically. Available GPU memory can reduce the effective limit. Activity shows worker states and any capacity restriction.</p>
       </div>
-      <p id="accelerator-migration" class="note" role="status" hidden></p>
-      <div id="npu-options" hidden>
-        <label for="npu-python">OpenVINO Python executable</label>
-        <input class="field" id="npu-python" placeholder="C:\DigUpNPU\.venv\Scripts\python.exe" spellcheck="false">
-        <label for="npu-models">Exported EmbeddingGemma 2 bundle folder</label>
-        <input class="field" id="npu-models" placeholder="C:\DigUpNPU\models" spellcheck="false">
-        <p class="note">Use an exported EmbeddingGemma 2 model bundle. Intel's NPU driver is required.
-          NPU vectors use a separate index.</p>
+      <div id="openvino-options" hidden>
+        <p class="note" id="openvino-prerequisites"></p>
+        <label for="openvino-python">OpenVINO Python executable</label>
+        <div class="path-input">
+          <input class="field" id="openvino-python" spellcheck="false" autocomplete="off">
+          <button id="browse-openvino-python" type="button" aria-label="Browse for the OpenVINO Python executable">Browse…</button>
+        </div>
+        <label for="openvino-models">Exported EmbeddingGemma 2 model folder</label>
+        <div class="path-input">
+          <input class="field" id="openvino-models" spellcheck="false" autocomplete="off">
+          <button id="browse-openvino-models" type="button" aria-label="Browse for the exported model folder">Browse…</button>
+        </div>
+        <div id="openvino-device-option" hidden>
+          <label for="openvino-device">Intel integrated GPU</label>
+          <select class="field" id="openvino-device"></select>
+        </div>
+        <div class="settings-inline-actions">
+          <button id="check-openvino" type="button">Check setup</button>
+          <button class="link" id="open-openvino-guide" type="button">Open setup guide</button>
+        </div>
+        <p id="openvino-status" class="note" role="status"></p>
       </div>
       <details class="accelerator-details">
         <summary>How DigUp uses your hardware</summary>
         <p class="note">The model runs on your chosen GPU or NPU. If the device is unavailable or an operation fails, model work stops. Reading files, decoding media and preparing text use the CPU.</p>
-        <p class="note">The background GPU profile is saved when using NPU or Metal. It controls concurrent work and leaves power and clocks to the device.</p>
+        <p class="note">OpenVINO and Metal run one background model job at a time.</p>
       </details>
       <button id="apply-accelerator" aria-describedby="problem">Apply and Restart DigUp</button>
       <div class="save-feedback" id="acceleration-feedback">
@@ -359,7 +376,7 @@
       <h2>Storage</h2>
       <h3>Model</h3>
       <div class="card facts">
-        <div class="fact"><span>EmbeddingGemma 2</span><span>Google · Apache 2.0 · 865 MB</span></div>
+        <div class="fact"><span>EmbeddingGemma 2</span><span id="model-package">Google · Apache 2.0 · 865 MB</span></div>
         <div class="fact"><span>Status</span><span id="model-status"></span></div>
         <div class="fact"><span>Location</span><button class="path-button" id="model-path"></button></div>
       </div>

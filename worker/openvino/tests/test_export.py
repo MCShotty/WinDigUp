@@ -10,7 +10,7 @@ from transformers import EmbeddingGemma2Config, EmbeddingGemma2Model, EmbeddingG
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from export_model import Audio, Text, Tokens, Vision, export_graph
-from npu_runtime import check_parity
+from openvino_runtime import check_parity
 
 
 @pytest.fixture(scope="module")
@@ -37,7 +37,7 @@ def model():
 
 def verify_ir(module, inputs, tmp_path, name):
     entry = export_graph(module, inputs, tmp_path, name)
-    # This is a test of the exported graph's mathematics, explicitly separate from NPURuntime.
+    # The exporter test checks the IR's mathematics on a CPU-only test runner.
     compiled = ov.Core().compile_model(str(tmp_path / entry["file"]), "CPU", {"INFERENCE_PRECISION_HINT": "f32"})
     with np.load(tmp_path / entry["fixture"], allow_pickle=False) as fixture:
         feed = {key: fixture[f"input-{key}"] for key in inputs}
